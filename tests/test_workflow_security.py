@@ -423,6 +423,9 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
         # 2. review (offline Anthropic response with verified low-severity evidence)
         def _anthropic_ok(req, timeout):
             body = {
+                "type": "message",
+                "role": "assistant",
+                "model": VALID_MODEL,
                 "stop_reason": "end_turn",
                 "content": [
                     {
@@ -471,6 +474,7 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
         dec = run_gate(
             mode=cfg.mode,
             configured_provider=cfg.provider,
+            configured_model=cfg.model,
             preflight_result="success",
             preflight_eligible=pf.eligible,
             preflight_reason_code=pf.reason_code,
@@ -538,6 +542,7 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
         dec = run_gate(
             mode=cfg.mode,
             configured_provider=cfg.provider,
+            configured_model=cfg.model,
             preflight_result="success",
             preflight_eligible=pf.eligible,
             preflight_reason_code=pf.reason_code,

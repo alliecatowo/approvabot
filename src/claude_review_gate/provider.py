@@ -70,6 +70,7 @@ def _is_explicit_model(model: str) -> bool:
         cleaned
         and MODEL_ID_RE.fullmatch(cleaned)
         and cleaned.lower() not in DISALLOWED_MODEL_ALIASES
+        and not cleaned.lower().endswith("-latest")
     )
 
 
@@ -295,7 +296,7 @@ class AnthropicProvider:
                 model=model,
             )
 
-        stop_reason = str(resp_json.get("stop_reason") or "").strip()
+        stop_reason = resp_json.get("stop_reason")
         if stop_reason == "max_tokens":
             return ProviderResponse(
                 ok=False,
@@ -307,8 +308,32 @@ class AnthropicProvider:
                 stop_reason=stop_reason,
             )
 
+        if (
+            resp_json.get("type") != "message"
+            or resp_json.get("role") != "assistant"
+            or stop_reason != "end_turn"
+        ):
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="PROVIDER_ERROR",
+                reason_detail="Expected a completed Anthropic assistant message",
+                provider_name=self.name,
+                model=model,
+            )
+        if resp_json.get("model") != model:
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="MODEL_MISMATCH",
+                reason_detail="Anthropic response did not confirm the configured model",
+                provider_name=self.name,
+                model=model,
+                stop_reason=stop_reason,
+            )
+
         content = resp_json.get("content")
-        if not isinstance(content, list):
+        if not isinstance(content, list) or not content:
             return ProviderResponse(
                 ok=False,
                 raw_text="",
@@ -321,29 +346,22 @@ class AnthropicProvider:
 
         text_parts: list[str] = []
         for block in content:
-            if not isinstance(block, dict):
+            if (
+                not isinstance(block, dict)
+                or block.get("type") != "text"
+                or not isinstance(block.get("text"), str)
+                or not block["text"].strip()
+            ):
                 return ProviderResponse(
                     ok=False,
                     raw_text="",
                     reason_code="PROVIDER_ERROR",
-                    reason_detail="Malformed content block in Anthropic API response",
+                    reason_detail="Expected only nonempty text blocks in Anthropic response",
                     provider_name=self.name,
                     model=model,
                     stop_reason=stop_reason,
                 )
-            block_type = block.get("type")
-            if block_type in {"tool_use", "server_tool_use"}:
-                return ProviderResponse(
-                    ok=False,
-                    raw_text="",
-                    reason_code="PROVIDER_ERROR",
-                    reason_detail=f"Provider attempted {block_type} in read-only review; failing closed",
-                    provider_name=self.name,
-                    model=model,
-                    stop_reason=stop_reason,
-                )
-            if block_type == "text" and isinstance(block.get("text"), str):
-                text_parts.append(block["text"])
+            text_parts.append(block["text"])
 
         combined = "\n".join(text_parts).strip()
         if not combined:

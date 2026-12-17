@@ -72,6 +72,9 @@ class _FakeGitHubOpener:
 def _offline_anthropic_pass_opener(head_sha: str, findings: list[dict] | None = None):
     def _opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
         body = {
+            "type": "message",
+            "role": "assistant",
+            "model": VALID_MODEL,
             "stop_reason": "end_turn",
             "content": [
                 {
@@ -221,6 +224,7 @@ class TestRunnerAndProviders(unittest.TestCase):
         gate = run_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=cfg.model,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -289,6 +293,7 @@ class TestRunnerAndProviders(unittest.TestCase):
         gate = run_gate(
             mode="enforce",
             configured_provider="custom-llm",
+            configured_model=cfg.model,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -406,6 +411,73 @@ class TestRunnerAndProviders(unittest.TestCase):
         )
         self.assertEqual(verdict.verdict, "FAIL")
         self.assertEqual(verdict.reason_code, "DIFF_TRUNCATED")
+
+    def test_provider_requires_completed_model_bound_text_even_with_valid_pass(self) -> None:
+        request = ReviewRequest("sys", "usr", "a" * 40, VALID_MODEL)
+        _, raw = _offline_anthropic_pass_opener(request.expected_head_sha)(None, 1)
+        valid = json.loads(raw)
+        for key, value, reason in (
+            ("type", "error", "PROVIDER_ERROR"),
+            ("role", "user", "PROVIDER_ERROR"),
+            ("stop_reason", None, "PROVIDER_ERROR"),
+            ("stop_reason", "refusal", "PROVIDER_ERROR"),
+            ("stop_reason", "pause_turn", "PROVIDER_ERROR"),
+            ("stop_reason", "unknown", "PROVIDER_ERROR"),
+            ("model", None, "MODEL_MISMATCH"),
+            ("model", "other-model", "MODEL_MISMATCH"),
+            ("content", [*valid["content"], {"type": "unknown"}], "PROVIDER_ERROR"),
+            ("content", [*valid["content"], {"type": "tool_use"}], "PROVIDER_ERROR"),
+            ("content", [*valid["content"], {"type": "text", "text": None}], "PROVIDER_ERROR"),
+        ):
+            with self.subTest(field=key, value=value):
+                body = valid.copy()
+                if value is None:
+                    del body[key]
+                else:
+                    body[key] = value
+                opener = mock.Mock(return_value=(200, json.dumps(body).encode()))
+                response = AnthropicProvider("offline", opener=opener).review(request)
+                self.assertFalse(response.ok)
+                self.assertEqual(response.reason_code, reason)
+                self.assertEqual(response.raw_text, "")
+
+    def test_gate_cli_requires_explicit_consistent_approval_outputs(self) -> None:
+        valid = {
+            "CLAUDE_GATE_MODE": "enforce",
+            "CLAUDE_GATE_PROVIDER": "anthropic",
+            "CLAUDE_GATE_MODEL": VALID_MODEL,
+            "PREFLIGHT_RESULT": "success",
+            "PREFLIGHT_ELIGIBLE": "true",
+            "PREFLIGHT_REASON_CODE": "ELIGIBLE",
+            "EXPECTED_HEAD_SHA": "a" * 40,
+            "REVIEW_RESULT": "success",
+            "REVIEW_VERDICT": "PASS",
+            "REVIEW_REASON_CODE": "APPROVED",
+            "REVIEWED_HEAD_SHA": "a" * 40,
+            "EXACT_HEAD_VERIFIED": "true",
+            "BLOCKING_COUNT": "0",
+            "REVIEW_PROVIDER": "anthropic",
+            "REVIEW_MODEL": VALID_MODEL,
+        }
+        with mock.patch.dict(os.environ, valid, clear=True):
+            self.assertEqual(cli_main(["gate"]), 0)
+        for key, value in (
+            ("BLOCKING_COUNT", None),
+            ("BLOCKING_COUNT", ""),
+            ("BLOCKING_COUNT", "-0"),
+            ("BLOCKING_COUNT", "invalid"),
+            ("CLAUDE_GATE_MODEL", None),
+            ("REVIEW_MODEL", "other-model"),
+            ("PREFLIGHT_REASON_CODE", "OPT_IN_MISSING"),
+            ("REVIEW_REASON_CODE", ""),
+            ("REVIEW_REASON_CODE", "CHANGES_REQUESTED"),
+        ):
+            with self.subTest(field=key, value=value), mock.patch.dict(os.environ, valid, clear=True):
+                if value is None:
+                    del os.environ[key]
+                else:
+                    os.environ[key] = value
+                self.assertEqual(cli_main(["gate"]), 1)
 
     def test_anthropic_provider_offline_constraints(self) -> None:
         called = False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -162,15 +163,14 @@ def _cmd_gate() -> int:
     repository = os.environ.get("PR_REPOSITORY", os.environ.get("GITHUB_REPOSITORY", "")).strip()
     pr_number = _parse_int(os.environ.get("PR_NUMBER", "0"), default=0)
 
-    raw_blocking = os.environ.get("BLOCKING_COUNT", "0").strip() or "0"
-    try:
-        blocking_count = int(raw_blocking)
-    except ValueError:
-        blocking_count = 1
+    # A missing Actions output is an empty string. Only an explicit "0" clears the gate.
+    raw_blocking = os.environ.get("BLOCKING_COUNT", "")
+    blocking_count = int(raw_blocking) if re.fullmatch(r"0|[1-9][0-9]{0,8}", raw_blocking) else None
 
     decision = run_gate(
         mode=mode,
         configured_provider=configured_provider,
+        configured_model=os.environ.get("CLAUDE_GATE_MODEL", "").strip(),
         preflight_result=os.environ.get("PREFLIGHT_RESULT", "").strip(),
         preflight_eligible=preflight_eligible,
         preflight_reason_code=os.environ.get("PREFLIGHT_REASON_CODE", "").strip(),

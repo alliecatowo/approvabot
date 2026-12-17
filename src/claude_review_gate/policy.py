@@ -36,7 +36,7 @@ def is_valid_model_id(value: str | None) -> bool:
     cleaned = value.strip()
     if not cleaned:
         return False
-    if cleaned.lower() in DISALLOWED_MODEL_ALIASES:
+    if cleaned.lower() in DISALLOWED_MODEL_ALIASES or cleaned.lower().endswith("-latest"):
         return False
     return bool(MODEL_ID_RE.fullmatch(cleaned))
 
@@ -464,8 +464,9 @@ def evaluate_gate(
     review_reason_code: str,
     reviewed_head_sha: str,
     exact_head_verified: bool,
-    blocking_count: int = 0,
+    blocking_count: int | None = None,
     configured_provider: str = "none",
+    configured_model: str = "",
     review_provider: str = "",
     review_model: str = "",
     registry: ProviderRegistry | None = None,
@@ -556,15 +557,21 @@ def evaluate_gate(
             f"Reviewed head SHA {reviewed_head_sha!r} does not match expected "
             f"{expected_head_sha!r} (verified={exact_head_verified})"
         )
-    elif blocking_count < 0:
+    elif rev_model != configured_model.strip():
+        reason_code = "MODEL_MISMATCH"
+        reason_detail = "Review model does not match the configured model"
+    elif preflight_reason_code != "ELIGIBLE" or review_reason_code != "APPROVED":
         reason_code = "MALFORMED_VERDICT"
-        reason_detail = f"Invalid negative blocking finding count: {blocking_count}"
+        reason_detail = "Passing review requires explicit eligibility and approval"
+    elif type(blocking_count) is not int or blocking_count < 0:
+        reason_code = "MALFORMED_VERDICT"
+        reason_detail = "Missing or invalid blocking finding count"
     elif blocking_count > 0:
         reason_code = "BLOCKING_FINDINGS"
         reason_detail = f"Review reported {blocking_count} blocking finding(s)"
     else:
         verdict = VERDICT_PASS
-        reason_code = review_reason_code or "APPROVED"
+        reason_code = "APPROVED"
         reason_detail = f"Strict exact-head defensive review passed for {expected_head_sha}"
 
     gate_passed = verdict == VERDICT_PASS

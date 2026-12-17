@@ -171,7 +171,7 @@ class TestPreflightPolicy(unittest.TestCase):
         self.assertFalse(ok_empty)
         self.assertEqual(code_empty, "MODEL_REQUIRED")
 
-        for alias in ("auto", "default", "latest", "none", "null", "claude with spaces", "bad\nmodel"):
+        for alias in ("auto", "default", "latest", "claude-sonnet-latest", "none", "null", "claude with spaces", "bad\nmodel"):
             self.assertFalse(is_valid_model_id(alias), f"Expected {alias!r} rejected")
             ok_alias, code_alias, _ = validate_config(GateConfig(provider="anthropic", model=alias))
             self.assertFalse(ok_alias)
@@ -200,6 +200,7 @@ class TestGateDecision(unittest.TestCase):
         dec = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -243,6 +244,7 @@ class TestGateDecision(unittest.TestCase):
             dec_spoof = evaluate_gate(
                 mode=mode,
                 configured_provider="anthropic",
+                configured_model=VALID_MODEL,
                 preflight_result="success",
                 preflight_eligible=True,
                 preflight_reason_code="ELIGIBLE",
@@ -285,6 +287,7 @@ class TestGateDecision(unittest.TestCase):
         dec = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -365,6 +368,7 @@ class TestGateDecision(unittest.TestCase):
         dec = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -386,6 +390,7 @@ class TestGateDecision(unittest.TestCase):
         dec = evaluate_gate(
             mode="shadow",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -407,6 +412,7 @@ class TestGateDecision(unittest.TestCase):
         mismatch = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -427,6 +433,7 @@ class TestGateDecision(unittest.TestCase):
         skipped = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -447,6 +454,7 @@ class TestGateDecision(unittest.TestCase):
         blocking = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -467,6 +475,7 @@ class TestGateDecision(unittest.TestCase):
         negative_blocking = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
+            configured_model=VALID_MODEL,
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
