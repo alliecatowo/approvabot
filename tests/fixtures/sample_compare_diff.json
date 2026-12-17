@@ -1,13 +1,16 @@
 {
   "status": "ahead",
+  "base_commit": {
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
   "files": [
     {
       "filename": "src/parser.py",
       "status": "modified",
-      "additions": 4,
+      "additions": 3,
       "deletions": 1,
-      "changes": 5,
-      "patch": "@@ -10,4 +10,7 @@ def parse_limit(val: int) -> int:\n-    return val\n+    if val < 0 or val > 1000:\n+        raise ValueError(\"out of range\")\n+    return val\n"
+      "changes": 4,
+      "patch": "@@ -10,3 +10,5 @@ def parse_limit(val: int) -> int:\n     \"\"\"Parse positive integer limit.\"\"\"\n-    return val\n+    if val < 0 or val > 1000:\n+        raise ValueError(\"out of range\")\n+    return val\n     # end"
     }
   ]
 }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claude-review-gate"
-version = "0.1.0"
+version = "1.0.0"
 description = "Clean-room, fail-closed, read-only GitHub Claude code reviewer gate"
 readme = "README.md"
 requires-python = ">=3.10"

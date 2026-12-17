@@ -1,4 +1,4 @@
-"""Read-only GitHub REST API client using Python stdlib (GET only)."""
+"""Read-only GitHub REST API client using Python stdlib (GET only, full diff coverage)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
-from .models import REPO_RE, DiffBundle, DiffFile
+from .diff import parse_and_verify_file_patch
+from .models import GITHUB_COMPARE_FILE_CAP, REPO_RE, DiffBundle, DiffFile
 from .policy import is_valid_sha
 
 
@@ -46,7 +47,7 @@ class GitHubReadOnlyClient:
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "claude-review-gate/0.1.0",
+            "User-Agent": "claude-review-gate/1.0.0",
         }
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
@@ -92,19 +93,77 @@ class GitHubReadOnlyClient:
         *,
         max_files: int,
         max_diff_bytes: int,
+        expected_changed_files: int | None = None,
+        expected_additions: int | None = None,
+        expected_deletions: int | None = None,
     ) -> tuple[DiffBundle | None, str, str]:
-        """Fetch immutable SHA-to-SHA compare diff, failing closed on oversized/truncated diffs."""
+        """Fetch immutable SHA-to-SHA compare diff and fail closed on any truncation/omission."""
         repo = self._validate_repo(repository)
         if not is_valid_sha(base_sha) or not is_valid_sha(head_sha):
             return None, "INVALID_HEAD_SHA", "Base and head must be valid 40-char lowercase hex SHAs"
+        if base_sha == head_sha:
+            return None, "EMPTY_DIFF", "Base SHA equals head SHA; empty diff fails closed"
+
+        if expected_changed_files is not None:
+            if expected_changed_files == 0:
+                return None, "EMPTY_DIFF", "Pull request metadata reports zero changed files"
+            if expected_changed_files >= GITHUB_COMPARE_FILE_CAP:
+                return (
+                    None,
+                    "DIFF_TRUNCATED",
+                    (
+                        f"Pull request changed_files ({expected_changed_files}) reaches/exceeds "
+                        f"GitHub compare API 300-file truncation limit; failing closed"
+                    ),
+                )
+            if expected_changed_files > max_files:
+                return (
+                    None,
+                    "TOO_MANY_FILES",
+                    f"Changed file count ({expected_changed_files}) exceeds max_files ({max_files})",
+                )
 
         payload = self._get_json(f"/repos/{repo}/compare/{base_sha}...{head_sha}")
+
+        if payload.get("truncated") is True:
+            return None, "DIFF_TRUNCATED", "GitHub compare response reported truncated=true; failing closed"
+
+        base_commit = payload.get("base_commit")
+        if isinstance(base_commit, dict) and isinstance(base_commit.get("sha"), str):
+            returned_base = base_commit["sha"].strip()
+            if returned_base and returned_base != base_sha:
+                return (
+                    None,
+                    "DIFF_UNAVAILABLE",
+                    f"Compare base_commit SHA ({returned_base}) does not match requested base_sha ({base_sha})",
+                )
+
         raw_files = payload.get("files")
         if not isinstance(raw_files, list):
             return None, "DIFF_UNAVAILABLE", "GitHub compare response missing 'files' list"
 
         if len(raw_files) == 0:
             return None, "EMPTY_DIFF", "Compare diff contains zero changed files"
+
+        if len(raw_files) >= GITHUB_COMPARE_FILE_CAP:
+            return (
+                None,
+                "DIFF_TRUNCATED",
+                (
+                    f"Compare API returned {len(raw_files)} files (at/above GitHub 300-file cap); "
+                    "cannot guarantee full diff coverage"
+                ),
+            )
+
+        if expected_changed_files is not None and len(raw_files) != expected_changed_files:
+            return (
+                None,
+                "DIFF_TRUNCATED",
+                (
+                    f"Compare API returned {len(raw_files)} file(s), but PR metadata expects "
+                    f"{expected_changed_files}; diff coverage is incomplete"
+                ),
+            )
 
         if len(raw_files) > max_files:
             return (
@@ -114,34 +173,36 @@ class GitHubReadOnlyClient:
             )
 
         total_bytes = 0
+        total_additions = 0
+        total_deletions = 0
+        seen_filenames: set[str] = set()
         parsed_files: list[DiffFile] = []
+
         for item in raw_files:
             if not isinstance(item, dict):
                 return None, "DIFF_UNAVAILABLE", "Malformed file entry in compare response"
-            filename = str(item.get("filename") or "").strip()
-            status = str(item.get("status") or "").strip()
-            additions = int(item.get("additions") or 0)
-            deletions = int(item.get("deletions") or 0)
-            changes = int(item.get("changes") or 0)
-            patch_raw = item.get("patch")
 
-            if not filename:
-                return None, "DIFF_UNAVAILABLE", "File entry missing filename"
+            diff_file, code, detail = parse_and_verify_file_patch(
+                filename=str(item.get("filename") or ""),
+                status=str(item.get("status") or ""),
+                additions=item.get("additions", 0),
+                deletions=item.get("deletions", 0),
+                changes=item.get("changes", 0),
+                patch_raw=item.get("patch"),
+                previous_filename=str(item.get("previous_filename") or ""),
+            )
+            if diff_file is None:
+                return None, code, detail
 
-            if patch_raw is None:
-                if changes > 0 or status in {"added", "modified", "removed"}:
-                    return (
-                        None,
-                        "DIFF_TOO_LARGE",
-                        f"Patch omitted/truncated by GitHub for {filename!r}; failing closed",
-                    )
-                patch = ""
-            elif not isinstance(patch_raw, str):
-                return None, "DIFF_UNAVAILABLE", f"Invalid patch type for {filename!r}"
-            else:
-                patch = patch_raw
+            if diff_file.filename in seen_filenames:
+                return (
+                    None,
+                    "DIFF_UNAVAILABLE",
+                    f"Duplicate file entry in compare response: {diff_file.filename!r}",
+                )
+            seen_filenames.add(diff_file.filename)
 
-            total_bytes += len(patch.encode("utf-8"))
+            total_bytes += len(diff_file.patch.encode("utf-8"))
             if total_bytes > max_diff_bytes:
                 return (
                     None,
@@ -149,15 +210,28 @@ class GitHubReadOnlyClient:
                     f"Cumulative diff bytes ({total_bytes}) exceeds max_diff_bytes ({max_diff_bytes})",
                 )
 
-            parsed_files.append(
-                DiffFile(
-                    filename=filename,
-                    status=status,
-                    additions=additions,
-                    deletions=deletions,
-                    changes=changes,
-                    patch=patch,
-                )
+            total_additions += diff_file.additions
+            total_deletions += diff_file.deletions
+            parsed_files.append(diff_file)
+
+        if expected_additions is not None and total_additions != expected_additions:
+            return (
+                None,
+                "DIFF_TRUNCATED",
+                (
+                    f"Compare additions ({total_additions}) do not match PR metadata "
+                    f"({expected_additions}); diff coverage is incomplete"
+                ),
+            )
+
+        if expected_deletions is not None and total_deletions != expected_deletions:
+            return (
+                None,
+                "DIFF_TRUNCATED",
+                (
+                    f"Compare deletions ({total_deletions}) do not match PR metadata "
+                    f"({expected_deletions}); diff coverage is incomplete"
+                ),
             )
 
         return (
@@ -167,7 +241,13 @@ class GitHubReadOnlyClient:
                 head_sha=head_sha,
                 files=tuple(parsed_files),
                 total_bytes=total_bytes,
+                total_additions=total_additions,
+                total_deletions=total_deletions,
+                coverage_verified=True,
             ),
             "OK",
-            f"Fetched {len(parsed_files)} file(s), {total_bytes} byte(s)",
+            (
+                f"Verified full coverage of {len(parsed_files)} file(s), "
+                f"+{total_additions}/-{total_deletions} lines, {total_bytes} byte(s)"
+            ),
         )

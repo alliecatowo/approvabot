@@ -1,15 +1,19 @@
-"""Offline unit tests for strict exact-head verdict parsing."""
+"""Offline unit tests for strict exact-head verdict parsing, evidence validation, and dedup."""
 
 from __future__ import annotations
 
 import json
 import unittest
+from pathlib import Path
 
+from claude_review_gate.github_api import GitHubReadOnlyClient
 from claude_review_gate.verdict import parse_and_validate_verdict
 
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 HEAD = "a" * 40
 BASE = "b" * 40
 OTHER = "c" * 40
+VALID_MODEL = "claude-sonnet-4-5-20250929"
 
 
 def _valid_payload(**overrides) -> dict:
@@ -25,16 +29,37 @@ def _valid_payload(**overrides) -> dict:
     return data
 
 
+def _sample_diff_bundle():
+    compare = json.loads((FIXTURES_DIR / "sample_compare_diff.json").read_text(encoding="utf-8"))
+    client = GitHubReadOnlyClient(
+        "tok",
+        opener=lambda req, timeout: (200, json.dumps(compare).encode("utf-8")),
+    )
+    bundle, code, _ = client.get_compare_diff(
+        "acme/widget",
+        BASE,
+        HEAD,
+        max_files=40,
+        max_diff_bytes=120_000,
+    )
+    assert bundle is not None and code == "OK"
+    return bundle
+
+
 class TestVerdictParser(unittest.TestCase):
-    def _parse(self, raw_text: str):
+    def setUp(self) -> None:
+        self.diff_bundle = _sample_diff_bundle()
+
+    def _parse(self, raw_text: str, *, with_diff: bool = True):
         return parse_and_validate_verdict(
             raw_text,
             expected_head_sha=HEAD,
             expected_base_sha=BASE,
             repository="acme/widget",
             pr_number=42,
-            provider="mock",
-            model="claude-sonnet-4-20250514",
+            provider="anthropic",
+            model=VALID_MODEL,
+            diff_bundle=self.diff_bundle if with_diff else None,
         )
 
     def test_valid_raw_json_pass(self) -> None:
@@ -63,15 +88,17 @@ class TestVerdictParser(unittest.TestCase):
         self.assertEqual(res.reason_code, "HEAD_SHA_MISMATCH_VERDICT")
         self.assertFalse(res.exact_head_verified)
 
-    def test_blocking_finding_forces_fail_even_if_model_claims_pass(self) -> None:
+    def test_blocking_finding_with_verified_evidence_forces_fail_even_if_model_claims_pass(self) -> None:
         finding = {
             "severity": "high",
             "category": "security",
-            "file": "src/auth.py",
-            "line": 18,
-            "title": "Unchecked token signature",
-            "description": "Signature verification is skipped.",
-            "recommendation": "Verify HMAC signature before trusting claims.",
+            "file": "src/parser.py",
+            "line": 11,
+            "side": "RIGHT",
+            "title": "Unchecked upper bound constant",
+            "evidence": "if val < 0 or val > 1000:",
+            "description": "Upper limit may permit resource exhaustion.",
+            "recommendation": "Tighten upper bound and document rationale.",
         }
         res = self._parse(json.dumps(_valid_payload(verdict="PASS", findings=[finding])))
         self.assertEqual(res.verdict, "FAIL")
@@ -79,19 +106,61 @@ class TestVerdictParser(unittest.TestCase):
         self.assertEqual(res.blocking_count, 1)
         self.assertTrue(res.exact_head_verified)
 
-    def test_low_severity_finding_allows_pass(self) -> None:
-        finding = {
+    def test_low_severity_verified_finding_allows_pass_and_deduplicates(self) -> None:
+        finding_a = {
             "severity": "low",
             "category": "maintainability",
-            "file": "src/auth.py",
-            "line": 5,
-            "title": "Clarify docstring",
-            "description": "Docstring could mention timeout units.",
-            "recommendation": "Specify seconds in docstring.",
+            "file": "src/parser.py",
+            "line": 12,
+            "side": "RIGHT",
+            "title": "Include value in error message",
+            "evidence": 'raise ValueError("out of range")',
+            "description": "Error message omits bounds.",
+            "recommendation": "Mention valid range 0..1000.",
         }
-        res = self._parse(json.dumps(_valid_payload(verdict="PASS", findings=[finding])))
+        finding_dup = dict(finding_a, title="include value in error message!")
+        res = self._parse(json.dumps(_valid_payload(verdict="PASS", findings=[finding_a, finding_dup])))
         self.assertEqual(res.verdict, "PASS")
         self.assertEqual(res.blocking_count, 0)
+        self.assertEqual(len(res.findings), 1)
+        self.assertEqual(res.deduplicated_count, 1)
+
+    def test_unverified_finding_against_unchanged_line_fails_closed(self) -> None:
+        bad_finding = {
+            "severity": "low",
+            "category": "maintainability",
+            "file": "src/parser.py",
+            "line": 10,  # unchanged context line
+            "side": "RIGHT",
+            "title": "Stale docstring",
+            "evidence": "Parse positive integer limit",
+            "description": "Docstring issue.",
+            "recommendation": "Update docstring.",
+        }
+        res = self._parse(json.dumps(_valid_payload(verdict="PASS", findings=[bad_finding])))
+        self.assertEqual(res.verdict, "FAIL")
+        self.assertEqual(res.reason_code, "INVALID_FINDING_EVIDENCE")
+        self.assertEqual(res.rejected_findings_count, 1)
+        self.assertEqual(len(res.findings), 0)
+
+    def test_missing_evidence_or_line_zero_rejected_as_malformed(self) -> None:
+        no_evidence = {
+            "severity": "high",
+            "category": "security",
+            "file": "src/parser.py",
+            "line": 11,
+            "title": "Issue",
+            "description": "Desc",
+            "recommendation": "Fix",
+        }
+        res_no_ev = self._parse(json.dumps(_valid_payload(findings=[no_evidence])))
+        self.assertEqual(res_no_ev.verdict, "FAIL")
+        self.assertEqual(res_no_ev.reason_code, "MALFORMED_VERDICT")
+
+        zero_line = dict(no_evidence, line=0, evidence="if val < 0")
+        res_zero = self._parse(json.dumps(_valid_payload(findings=[zero_line])))
+        self.assertEqual(res_zero.verdict, "FAIL")
+        self.assertEqual(res_zero.reason_code, "MALFORMED_VERDICT")
 
     def test_missing_or_false_defensive_flag_rejected(self) -> None:
         res_false = self._parse(json.dumps(_valid_payload(defensive_review_only=False)))

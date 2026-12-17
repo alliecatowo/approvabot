@@ -9,8 +9,9 @@ from .models import (
     ALLOWED_MODES,
     ALLOWED_OPT_IN_MODES,
     ALLOWED_PR_ACTIONS,
-    ALLOWED_PROVIDERS,
+    DISALLOWED_MODEL_ALIASES,
     MAX_TRUSTED_ASSOCIATIONS,
+    MODEL_ID_RE,
     REPO_RE,
     SHA_RE,
     VERDICT_FAIL,
@@ -20,11 +21,24 @@ from .models import (
     PreflightResult,
     PullRequestContext,
 )
+from .provider import DEFAULT_REGISTRY, ProviderRegistry
 
 
 def is_valid_sha(value: str | None) -> bool:
     """Return True only for a strict 40-character lowercase hex SHA."""
     return isinstance(value, str) and bool(SHA_RE.fullmatch(value))
+
+
+def is_valid_model_id(value: str | None) -> bool:
+    """Return True only for an explicit, non-placeholder model identifier."""
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if not cleaned:
+        return False
+    if cleaned.lower() in DISALLOWED_MODEL_ALIASES:
+        return False
+    return bool(MODEL_ID_RE.fullmatch(cleaned))
 
 
 def parse_allowed_associations(raw: str) -> tuple[str, ...]:
@@ -39,8 +53,14 @@ def parse_allowed_associations(raw: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
-def validate_config(config: GateConfig) -> tuple[bool, str, str]:
+def validate_config(
+    config: GateConfig,
+    *,
+    registry: ProviderRegistry | None = None,
+) -> tuple[bool, str, str]:
     """Validate gate configuration; fail closed on any invalid or unsafe value."""
+    active_registry = registry or DEFAULT_REGISTRY
+
     if config.mode not in ALLOWED_MODES:
         return (
             False,
@@ -59,14 +79,52 @@ def validate_config(config: GateConfig) -> tuple[bool, str, str]:
             "INVALID_CONFIG",
             "opt_in_label must be non-empty when opt_in_mode is 'label'",
         )
-    if config.provider not in ALLOWED_PROVIDERS:
+
+    caps = active_registry.get_capabilities(config.provider)
+    if caps is None:
         return (
             False,
             "INVALID_CONFIG",
             f"Unsupported provider {config.provider!r}",
         )
-    if not isinstance(config.model, str) or not config.model.strip():
-        return False, "INVALID_CONFIG", "model must be a non-empty string"
+
+    # Mock/non-enforcing providers must NEVER be accepted in enforce mode.
+    if config.mode == "enforce" and config.provider == "mock":
+        return (
+            False,
+            "MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE",
+            "Provider 'mock' is strictly forbidden in 'enforce' mode and can never greenlight enforcement",
+        )
+    if config.mode == "enforce" and config.provider != "none" and not caps.enforcement_capable:
+        return (
+            False,
+            "PROVIDER_NOT_ENFORCEMENT_CAPABLE",
+            f"Provider {config.provider!r} is not enforcement-capable",
+        )
+
+    if not isinstance(config.model, str):
+        return False, "INVALID_CONFIG", "model must be a string"
+    cleaned_model = config.model.strip()
+    if caps.requires_model:
+        if not cleaned_model:
+            return (
+                False,
+                "MODEL_REQUIRED",
+                f"An explicit model identifier is required when provider is {config.provider!r}",
+            )
+        if not is_valid_model_id(cleaned_model):
+            return (
+                False,
+                "INVALID_MODEL",
+                f"Invalid or ambiguous model identifier {cleaned_model!r}",
+            )
+    elif cleaned_model and not is_valid_model_id(cleaned_model):
+        return (
+            False,
+            "INVALID_MODEL",
+            f"Invalid model identifier {cleaned_model!r}",
+        )
+
     if not (1024 <= config.max_diff_bytes <= 500_000):
         return (
             False,
@@ -129,6 +187,13 @@ def _extract_sha(ref_obj: Any) -> str:
     return sha.strip() if isinstance(sha, str) else ""
 
 
+def _extract_optional_count(pr: dict[str, Any], key: str) -> int | None:
+    raw = pr.get(key)
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    return None
+
+
 def _parse_pr_dict(
     event_name: str, action: str, repository: str, pr: dict[str, Any]
 ) -> PullRequestContext:
@@ -188,6 +253,9 @@ def _parse_pr_dict(
         labels=labels,
         title=title,
         body=body,
+        changed_files=_extract_optional_count(pr, "changed_files"),
+        additions=_extract_optional_count(pr, "additions"),
+        deletions=_extract_optional_count(pr, "deletions"),
     )
 
 
@@ -239,9 +307,14 @@ def _preflight_fail(
     )
 
 
-def evaluate_preflight(ctx: PullRequestContext, config: GateConfig) -> PreflightResult:
+def evaluate_preflight(
+    ctx: PullRequestContext,
+    config: GateConfig,
+    *,
+    registry: ProviderRegistry | None = None,
+) -> PreflightResult:
     """Evaluate strict fail-closed preflight eligibility for a pull request."""
-    cfg_ok, cfg_code, cfg_detail = validate_config(config)
+    cfg_ok, cfg_code, cfg_detail = validate_config(config, registry=registry)
     if not cfg_ok:
         return _preflight_fail(ctx, config, cfg_code, cfg_detail, config_valid=False)
 
@@ -283,6 +356,14 @@ def evaluate_preflight(ctx: PullRequestContext, config: GateConfig) -> Preflight
             config,
             "INVALID_BASE_SHA",
             f"Invalid base SHA {ctx.base_sha!r}",
+        )
+
+    if ctx.head_sha == ctx.base_sha:
+        return _preflight_fail(
+            ctx,
+            config,
+            "EMPTY_DIFF",
+            "Pull request head SHA equals base SHA; empty diff fails closed",
         )
 
     if ctx.pr_number <= 0:
@@ -331,14 +412,13 @@ def evaluate_preflight(ctx: PullRequestContext, config: GateConfig) -> Preflight
             ),
         )
 
-    if ctx.head_repo_id is not None or ctx.base_repo_id is not None:
-        if ctx.head_repo_id is None or ctx.base_repo_id is None or ctx.head_repo_id != ctx.base_repo_id:
-            return _preflight_fail(
-                ctx,
-                config,
-                "UNTRUSTED_REPO_MISMATCH",
-                f"Repository ID mismatch: head={ctx.head_repo_id}, base={ctx.base_repo_id}",
-            )
+    if ctx.head_repo_id is None or ctx.base_repo_id is None or ctx.head_repo_id != ctx.base_repo_id:
+        return _preflight_fail(
+            ctx,
+            config,
+            "UNTRUSTED_REPO_MISMATCH",
+            f"Repository ID missing or mismatch: head={ctx.head_repo_id}, base={ctx.base_repo_id}",
+        )
 
     if (
         ctx.author_association not in config.allowed_associations
@@ -385,8 +465,21 @@ def evaluate_gate(
     reviewed_head_sha: str,
     exact_head_verified: bool,
     blocking_count: int = 0,
+    configured_provider: str = "none",
+    review_provider: str = "",
+    review_model: str = "",
+    registry: ProviderRegistry | None = None,
 ) -> GateDecision:
-    """Compute final fail-closed gate verdict and exit code."""
+    """Compute final fail-closed gate verdict and exit code.
+
+    Guarantees that disabled ('none') or mock ('mock') providers can NEVER greenlight
+    enforcement or emit gate_passed=True.
+    """
+    active_registry = registry or DEFAULT_REGISTRY
+    cfg_provider = (configured_provider or "").strip().lower()
+    rev_provider = (review_provider or "").strip().lower()
+    rev_model = (review_model or "").strip()
+
     if mode not in ALLOWED_MODES:
         return GateDecision(
             verdict=VERDICT_FAIL,
@@ -397,14 +490,29 @@ def evaluate_gate(
             gate_passed=False,
             reviewed_head_sha=reviewed_head_sha,
             expected_head_sha=expected_head_sha,
+            provider=rev_provider or cfg_provider,
+            model=rev_model,
         )
 
     verdict = VERDICT_FAIL
     reason_code = "UPSTREAM_JOB_FAILED"
     reason_detail = "Gate failed closed due to unverified or failing upstream state"
 
-    if preflight_result != "success":
-        reason_code = "UPSTREAM_JOB_FAILED"
+    cfg_caps = active_registry.get_capabilities(cfg_provider)
+
+    # Hard block: mock can NEVER greenlight enforcement or gate_passed in any mode.
+    if cfg_provider == "mock" or rev_provider == "mock":
+        if mode == "enforce":
+            reason_code = "MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE"
+            reason_detail = "Provider 'mock' is strictly forbidden in 'enforce' mode"
+        else:
+            reason_code = "MOCK_PROVIDER_NON_ENFORCING"
+            reason_detail = "Provider 'mock' is non-enforcing and can never produce PASS/gate_passed=true"
+    elif cfg_caps is None:
+        reason_code = "INVALID_CONFIG"
+        reason_detail = f"Unsupported configured provider {configured_provider!r}"
+    elif preflight_result != "success":
+        reason_code = preflight_reason_code or "UPSTREAM_JOB_FAILED"
         reason_detail = f"Preflight job did not succeed (result={preflight_result!r})"
     elif not preflight_eligible:
         reason_code = preflight_reason_code or "PREFLIGHT_REJECTED"
@@ -412,24 +520,45 @@ def evaluate_gate(
     elif not is_valid_sha(expected_head_sha):
         reason_code = "INVALID_HEAD_SHA"
         reason_detail = f"Expected head SHA is invalid: {expected_head_sha!r}"
+    elif cfg_provider == "none" or rev_provider == "none":
+        reason_code = "PROVIDER_DISABLED"
+        reason_detail = "Provider 'none' is disabled and can never greenlight enforcement"
     elif review_result == "skipped":
         reason_code = "UPSTREAM_JOB_SKIPPED"
         reason_detail = "Review job was skipped despite preflight eligibility"
     elif review_result != "success":
         reason_code = "UPSTREAM_JOB_FAILED"
         reason_detail = f"Review job did not succeed (result={review_result!r})"
+    elif not rev_provider or rev_provider != cfg_provider:
+        reason_code = "PROVIDER_MISMATCH"
+        reason_detail = (
+            f"Review provider {rev_provider!r} does not match configured provider {cfg_provider!r}"
+        )
+    elif not active_registry.is_enforcement_capable(rev_provider):
+        reason_code = "PROVIDER_NOT_ENFORCEMENT_CAPABLE"
+        reason_detail = f"Provider {rev_provider!r} is not enforcement-capable"
+    elif active_registry.requires_model(rev_provider) and not is_valid_model_id(rev_model):
+        reason_code = "MODEL_REQUIRED"
+        reason_detail = f"Missing or invalid explicit model {rev_model!r} for provider {rev_provider!r}"
     elif review_verdict == VERDICT_FAIL:
         reason_code = review_reason_code or "CHANGES_REQUESTED"
         reason_detail = f"Review failed closed with reason {reason_code}"
     elif review_verdict != VERDICT_PASS:
         reason_code = "MALFORMED_VERDICT"
         reason_detail = f"Unrecognized review verdict {review_verdict!r}"
-    elif not exact_head_verified or not is_valid_sha(reviewed_head_sha) or reviewed_head_sha != expected_head_sha:
+    elif (
+        not exact_head_verified
+        or not is_valid_sha(reviewed_head_sha)
+        or reviewed_head_sha != expected_head_sha
+    ):
         reason_code = "HEAD_SHA_MISMATCH_VERDICT"
         reason_detail = (
             f"Reviewed head SHA {reviewed_head_sha!r} does not match expected "
             f"{expected_head_sha!r} (verified={exact_head_verified})"
         )
+    elif blocking_count < 0:
+        reason_code = "MALFORMED_VERDICT"
+        reason_detail = f"Invalid negative blocking finding count: {blocking_count}"
     elif blocking_count > 0:
         reason_code = "BLOCKING_FINDINGS"
         reason_detail = f"Review reported {blocking_count} blocking finding(s)"
@@ -450,4 +579,6 @@ def evaluate_gate(
         gate_passed=gate_passed,
         reviewed_head_sha=reviewed_head_sha,
         expected_head_sha=expected_head_sha,
+        provider=rev_provider or cfg_provider,
+        model=rev_model,
     )

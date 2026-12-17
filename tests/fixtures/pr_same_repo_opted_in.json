@@ -8,6 +8,9 @@
     "title": "Harden input validation in parser",
     "body": "Adds strict bounds checks for incoming config values.",
     "author_association": "MEMBER",
+    "changed_files": 1,
+    "additions": 3,
+    "deletions": 1,
     "user": {
       "login": "trusted-maintainer"
     },

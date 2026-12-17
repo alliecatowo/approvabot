@@ -1,4 +1,4 @@
-"""Offline unit tests for preflight trust policy and gate decision logic."""
+"""Offline unit tests for preflight trust policy, explicit model policy, and gate decisions."""
 
 from __future__ import annotations
 
@@ -12,11 +12,21 @@ from claude_review_gate.policy import (
     context_from_github_event,
     evaluate_gate,
     evaluate_preflight,
+    is_valid_model_id,
     is_valid_sha,
     parse_allowed_associations,
+    validate_config,
+)
+from claude_review_gate.provider import (
+    ProviderCapabilities,
+    ProviderRegistry,
+    ProviderResponse,
+    ReviewRequest,
+    build_default_registry,
 )
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+VALID_MODEL = "claude-sonnet-4-5-20250929"
 
 
 def _load_fixture(name: str) -> dict:
@@ -35,6 +45,15 @@ class TestPreflightPolicy(unittest.TestCase):
         self.assertTrue(res.eligible)
         self.assertEqual(res.reason_code, "ELIGIBLE")
         self.assertEqual(res.head_sha, "a" * 40)
+
+    def test_synchronize_action_re_triggers_preflight_on_new_head(self) -> None:
+        payload = json.loads(json.dumps(self.same_repo_payload))
+        payload["action"] = "synchronize"
+        payload["pull_request"]["head"]["sha"] = "d" * 40
+        ctx = context_from_github_event("pull_request", "acme/widget", payload)
+        res = evaluate_preflight(ctx, self.default_config)
+        self.assertTrue(res.eligible)
+        self.assertEqual(res.head_sha, "d" * 40)
 
     def test_always_same_repo_opt_in_passes_without_label(self) -> None:
         payload = json.loads(json.dumps(self.same_repo_payload))
@@ -66,7 +85,7 @@ class TestPreflightPolicy(unittest.TestCase):
         self.assertFalse(res.eligible)
         self.assertEqual(res.reason_code, "UNTRUSTED_FORK_PR")
 
-    def test_repo_name_or_id_mismatch_fails_closed(self) -> None:
+    def test_repo_name_or_id_mismatch_or_missing_id_fails_closed(self) -> None:
         ctx = context_from_github_event("pull_request", "acme/widget", self.same_repo_payload)
         bad_name = replace(ctx, head_repo_full_name="evil/widget")
         res_name = evaluate_preflight(bad_name, self.default_config)
@@ -77,6 +96,11 @@ class TestPreflightPolicy(unittest.TestCase):
         res_id = evaluate_preflight(bad_id, self.default_config)
         self.assertFalse(res_id.eligible)
         self.assertEqual(res_id.reason_code, "UNTRUSTED_REPO_MISMATCH")
+
+        missing_ids = replace(ctx, head_repo_id=None, base_repo_id=None)
+        res_missing = evaluate_preflight(missing_ids, self.default_config)
+        self.assertFalse(res_missing.eligible)
+        self.assertEqual(res_missing.reason_code, "UNTRUSTED_REPO_MISMATCH")
 
     def test_untrusted_events_fail_closed(self) -> None:
         for evt in ("pull_request_target", "workflow_run", "issue_comment", "push", ""):
@@ -121,7 +145,7 @@ class TestPreflightPolicy(unittest.TestCase):
         self.assertFalse(closed_res.eligible)
         self.assertEqual(closed_res.reason_code, "PR_NOT_OPEN")
 
-    def test_invalid_shas_fail_closed(self) -> None:
+    def test_invalid_or_equal_shas_fail_closed(self) -> None:
         ctx = context_from_github_event("pull_request", "acme/widget", self.same_repo_payload)
         for bad_sha in ("", "abc", "A" * 40, "g" * 40, "a" * 39):
             self.assertFalse(is_valid_sha(bad_sha))
@@ -133,14 +157,49 @@ class TestPreflightPolicy(unittest.TestCase):
             self.assertFalse(res_base.eligible)
             self.assertEqual(res_base.reason_code, "INVALID_BASE_SHA")
 
+        equal_res = evaluate_preflight(replace(ctx, base_sha=ctx.head_sha), self.default_config)
+        self.assertFalse(equal_res.eligible)
+        self.assertEqual(equal_res.reason_code, "EMPTY_DIFF")
+
+    def test_explicit_model_required_for_anthropic_and_aliases_rejected(self) -> None:
+        self.assertEqual(GateConfig().model, "")
+
+        ok_none, _, _ = validate_config(GateConfig(provider="none", model=""))
+        self.assertTrue(ok_none)
+
+        ok_empty, code_empty, _ = validate_config(GateConfig(provider="anthropic", model=""))
+        self.assertFalse(ok_empty)
+        self.assertEqual(code_empty, "MODEL_REQUIRED")
+
+        for alias in ("auto", "default", "latest", "none", "null", "claude with spaces", "bad\nmodel"):
+            self.assertFalse(is_valid_model_id(alias), f"Expected {alias!r} rejected")
+            ok_alias, code_alias, _ = validate_config(GateConfig(provider="anthropic", model=alias))
+            self.assertFalse(ok_alias)
+            self.assertEqual(code_alias, "INVALID_MODEL")
+
+        ok_valid, _, _ = validate_config(GateConfig(provider="anthropic", model=VALID_MODEL))
+        self.assertTrue(ok_valid)
+
+    def test_mock_provider_strictly_forbidden_in_enforce_config(self) -> None:
+        ok, code, _ = validate_config(GateConfig(mode="enforce", provider="mock"))
+        self.assertFalse(ok)
+        self.assertEqual(code, "MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE")
+
+        ctx = context_from_github_event("pull_request", "acme/widget", self.same_repo_payload)
+        res = evaluate_preflight(ctx, GateConfig(mode="enforce", provider="mock"))
+        self.assertFalse(res.eligible)
+        self.assertFalse(res.config_valid)
+        self.assertEqual(res.reason_code, "MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE")
+
 
 class TestGateDecision(unittest.TestCase):
     HEAD = "a" * 40
     OTHER = "f" * 40
 
-    def test_enforce_exact_head_pass(self) -> None:
+    def test_enforce_exact_head_pass_requires_enforcement_capable_provider_and_model(self) -> None:
         dec = evaluate_gate(
             mode="enforce",
+            configured_provider="anthropic",
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -151,14 +210,140 @@ class TestGateDecision(unittest.TestCase):
             reviewed_head_sha=self.HEAD,
             exact_head_verified=True,
             blocking_count=0,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
         )
         self.assertEqual(dec.verdict, "PASS")
         self.assertTrue(dec.gate_passed)
         self.assertEqual(dec.exit_code, 0)
 
+    def test_mock_and_disabled_can_never_greenlight_enforcement_or_gate_passed(self) -> None:
+        for mode, expected_exit in (("enforce", 1), ("report-only", 0)):
+            dec_mock = evaluate_gate(
+                mode=mode,
+                configured_provider="mock",
+                preflight_result="success",
+                preflight_eligible=True,
+                preflight_reason_code="ELIGIBLE",
+                expected_head_sha=self.HEAD,
+                review_result="success",
+                review_verdict="PASS",
+                review_reason_code="APPROVED",
+                reviewed_head_sha=self.HEAD,
+                exact_head_verified=True,
+                blocking_count=0,
+                review_provider="mock",
+                review_model="mock-offline",
+            )
+            self.assertEqual(dec_mock.verdict, "FAIL")
+            self.assertFalse(dec_mock.gate_passed)
+            self.assertEqual(dec_mock.exit_code, expected_exit)
+
+            # Even if configured_provider claims anthropic, tampered review_provider=mock fails closed.
+            dec_spoof = evaluate_gate(
+                mode=mode,
+                configured_provider="anthropic",
+                preflight_result="success",
+                preflight_eligible=True,
+                preflight_reason_code="ELIGIBLE",
+                expected_head_sha=self.HEAD,
+                review_result="success",
+                review_verdict="PASS",
+                review_reason_code="APPROVED",
+                reviewed_head_sha=self.HEAD,
+                exact_head_verified=True,
+                blocking_count=0,
+                review_provider="mock",
+                review_model=VALID_MODEL,
+            )
+            self.assertEqual(dec_spoof.verdict, "FAIL")
+            self.assertFalse(dec_spoof.gate_passed)
+            self.assertEqual(dec_spoof.exit_code, expected_exit)
+
+            dec_none = evaluate_gate(
+                mode=mode,
+                configured_provider="none",
+                preflight_result="success",
+                preflight_eligible=True,
+                preflight_reason_code="ELIGIBLE",
+                expected_head_sha=self.HEAD,
+                review_result="success",
+                review_verdict="PASS",
+                review_reason_code="APPROVED",
+                reviewed_head_sha=self.HEAD,
+                exact_head_verified=True,
+                blocking_count=0,
+                review_provider="none",
+                review_model="",
+            )
+            self.assertEqual(dec_none.verdict, "FAIL")
+            self.assertFalse(dec_none.gate_passed)
+            self.assertEqual(dec_none.reason_code, "PROVIDER_DISABLED")
+            self.assertEqual(dec_none.exit_code, expected_exit)
+
+    def test_missing_model_in_gate_for_anthropic_fails_closed(self) -> None:
+        dec = evaluate_gate(
+            mode="enforce",
+            configured_provider="anthropic",
+            preflight_result="success",
+            preflight_eligible=True,
+            preflight_reason_code="ELIGIBLE",
+            expected_head_sha=self.HEAD,
+            review_result="success",
+            review_verdict="PASS",
+            review_reason_code="APPROVED",
+            reviewed_head_sha=self.HEAD,
+            exact_head_verified=True,
+            blocking_count=0,
+            review_provider="anthropic",
+            review_model="",
+        )
+        self.assertEqual(dec.verdict, "FAIL")
+        self.assertEqual(dec.reason_code, "MODEL_REQUIRED")
+        self.assertFalse(dec.gate_passed)
+        self.assertEqual(dec.exit_code, 1)
+
+    def test_custom_registered_non_enforcing_provider_cannot_greenlight(self) -> None:
+        class _DummyProvider:
+            name = "shadow-custom"
+            capabilities = ProviderCapabilities(
+                name="shadow-custom",
+                enforcement_capable=False,
+                requires_model=False,
+                requires_secret=False,
+            )
+
+            def review(self, request: ReviewRequest) -> ProviderResponse:
+                return ProviderResponse(ok=True, raw_text="{}", reason_code="OK", reason_detail="ok")
+
+        reg: ProviderRegistry = build_default_registry()
+        reg.register(_DummyProvider.capabilities, lambda _k: _DummyProvider())
+
+        dec = evaluate_gate(
+            mode="enforce",
+            configured_provider="shadow-custom",
+            preflight_result="success",
+            preflight_eligible=True,
+            preflight_reason_code="ELIGIBLE",
+            expected_head_sha=self.HEAD,
+            review_result="success",
+            review_verdict="PASS",
+            review_reason_code="APPROVED",
+            reviewed_head_sha=self.HEAD,
+            exact_head_verified=True,
+            blocking_count=0,
+            review_provider="shadow-custom",
+            review_model="",
+            registry=reg,
+        )
+        self.assertEqual(dec.verdict, "FAIL")
+        self.assertEqual(dec.reason_code, "PROVIDER_NOT_ENFORCEMENT_CAPABLE")
+        self.assertEqual(dec.exit_code, 1)
+
     def test_report_only_fail_still_exits_zero(self) -> None:
         dec = evaluate_gate(
             mode="report-only",
+            configured_provider="none",
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -169,6 +354,7 @@ class TestGateDecision(unittest.TestCase):
             reviewed_head_sha="",
             exact_head_verified=False,
             blocking_count=0,
+            review_provider="none",
         )
         self.assertEqual(dec.verdict, "FAIL")
         self.assertFalse(dec.gate_passed)
@@ -178,6 +364,7 @@ class TestGateDecision(unittest.TestCase):
     def test_enforce_fail_exits_nonzero(self) -> None:
         dec = evaluate_gate(
             mode="enforce",
+            configured_provider="anthropic",
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -188,6 +375,8 @@ class TestGateDecision(unittest.TestCase):
             reviewed_head_sha=self.HEAD,
             exact_head_verified=True,
             blocking_count=0,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
         )
         self.assertEqual(dec.verdict, "FAIL")
         self.assertFalse(dec.gate_passed)
@@ -196,6 +385,7 @@ class TestGateDecision(unittest.TestCase):
     def test_invalid_mode_always_fails_closed(self) -> None:
         dec = evaluate_gate(
             mode="shadow",
+            configured_provider="anthropic",
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -206,6 +396,8 @@ class TestGateDecision(unittest.TestCase):
             reviewed_head_sha=self.HEAD,
             exact_head_verified=True,
             blocking_count=0,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
         )
         self.assertEqual(dec.verdict, "FAIL")
         self.assertEqual(dec.reason_code, "INVALID_CONFIG")
@@ -214,6 +406,7 @@ class TestGateDecision(unittest.TestCase):
     def test_sha_mismatch_or_skipped_or_blocking_fails_closed(self) -> None:
         mismatch = evaluate_gate(
             mode="enforce",
+            configured_provider="anthropic",
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -224,6 +417,8 @@ class TestGateDecision(unittest.TestCase):
             reviewed_head_sha=self.OTHER,
             exact_head_verified=True,
             blocking_count=0,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
         )
         self.assertEqual(mismatch.verdict, "FAIL")
         self.assertEqual(mismatch.reason_code, "HEAD_SHA_MISMATCH_VERDICT")
@@ -231,6 +426,7 @@ class TestGateDecision(unittest.TestCase):
 
         skipped = evaluate_gate(
             mode="enforce",
+            configured_provider="anthropic",
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -241,6 +437,8 @@ class TestGateDecision(unittest.TestCase):
             reviewed_head_sha="",
             exact_head_verified=False,
             blocking_count=0,
+            review_provider="",
+            review_model="",
         )
         self.assertEqual(skipped.verdict, "FAIL")
         self.assertEqual(skipped.reason_code, "UPSTREAM_JOB_SKIPPED")
@@ -248,6 +446,7 @@ class TestGateDecision(unittest.TestCase):
 
         blocking = evaluate_gate(
             mode="enforce",
+            configured_provider="anthropic",
             preflight_result="success",
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
@@ -258,10 +457,32 @@ class TestGateDecision(unittest.TestCase):
             reviewed_head_sha=self.HEAD,
             exact_head_verified=True,
             blocking_count=1,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
         )
         self.assertEqual(blocking.verdict, "FAIL")
         self.assertEqual(blocking.reason_code, "BLOCKING_FINDINGS")
         self.assertEqual(blocking.exit_code, 1)
+
+        negative_blocking = evaluate_gate(
+            mode="enforce",
+            configured_provider="anthropic",
+            preflight_result="success",
+            preflight_eligible=True,
+            preflight_reason_code="ELIGIBLE",
+            expected_head_sha=self.HEAD,
+            review_result="success",
+            review_verdict="PASS",
+            review_reason_code="APPROVED",
+            reviewed_head_sha=self.HEAD,
+            exact_head_verified=True,
+            blocking_count=-1,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
+        )
+        self.assertEqual(negative_blocking.verdict, "FAIL")
+        self.assertEqual(negative_blocking.reason_code, "MALFORMED_VERDICT")
+        self.assertEqual(negative_blocking.exit_code, 1)
 
 
 if __name__ == "__main__":

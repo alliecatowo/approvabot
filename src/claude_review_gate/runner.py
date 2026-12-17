@@ -1,4 +1,4 @@
-"""Workflow step runners (preflight, review, gate) and safe GitHub output helpers."""
+"""Workflow step runners (preflight, review, gate, publish-comment) and safe GitHub output helpers."""
 
 from __future__ import annotations
 
@@ -7,9 +7,13 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .comment import GitHubCommentClient, publish_deduped_comment
 from .github_api import GitHubAPIError, GitHubReadOnlyClient
 from .models import (
+    COMMENT_PAYLOAD_SCHEMA_VERSION,
     VERDICT_FAIL,
+    CommentPayload,
+    CommentPublishResult,
     GateConfig,
     GateDecision,
     PreflightResult,
@@ -21,10 +25,25 @@ from .policy import (
     context_from_live_pr,
     evaluate_gate,
     evaluate_preflight,
+    is_valid_sha,
     validate_config,
 )
 from .prompts import build_system_prompt, build_user_prompt
-from .provider import ReviewProvider, create_provider
+from .provider import (
+    DEFAULT_REGISTRY,
+    ProviderRegistry,
+    ReviewProvider,
+    ReviewRequest,
+    create_provider,
+)
+from .sanitize import (
+    decode_comment_payload,
+    encode_comment_payload,
+    format_gate_summary,
+    format_preflight_summary,
+    format_review_summary,
+    sanitize_markdown_text,
+)
 from .verdict import parse_and_validate_verdict
 
 _OUTPUT_KEY_RE = re.compile(r"^[a-z0-9_]+$")
@@ -74,10 +93,11 @@ def run_preflight(
     repository: str,
     event_payload: dict[str, Any],
     config: GateConfig,
+    registry: ProviderRegistry | None = None,
 ) -> tuple[PreflightResult, PullRequestContext]:
     """Evaluate preflight eligibility from the GitHub event payload."""
     ctx = context_from_github_event(event_name, repository, event_payload)
-    result = evaluate_preflight(ctx, config)
+    result = evaluate_preflight(ctx, config, registry=registry)
     return result, ctx
 
 
@@ -88,6 +108,7 @@ def _fail_review(
     ctx: PullRequestContext,
     config: GateConfig,
     reviewed_head_sha: str = "",
+    provider_name: str | None = None,
 ) -> ReviewVerdict:
     return ReviewVerdict(
         verdict=VERDICT_FAIL,
@@ -99,7 +120,7 @@ def _fail_review(
         pr_number=ctx.pr_number,
         summary=reason_detail,
         findings=(),
-        provider=config.provider,
+        provider=provider_name if provider_name is not None else config.provider,
         model=config.model,
         exact_head_verified=False,
     )
@@ -114,11 +135,13 @@ def run_review(
     github_client: GitHubReadOnlyClient,
     provider: ReviewProvider | None = None,
     anthropic_api_key: str = "",
+    registry: ProviderRegistry | None = None,
 ) -> ReviewVerdict:
-    """Execute read-only, exact-head review with pre/post TOCTOU head SHA verification."""
+    """Execute read-only, exact-head review with full diff coverage & pre/post TOCTOU checks."""
+    active_registry = registry or DEFAULT_REGISTRY
     event_ctx = context_from_github_event(event_name, repository, event_payload)
 
-    cfg_ok, cfg_code, cfg_detail = validate_config(config)
+    cfg_ok, cfg_code, cfg_detail = validate_config(config, registry=active_registry)
     if not cfg_ok:
         return _fail_review(
             reason_code=cfg_code,
@@ -127,7 +150,7 @@ def run_review(
             config=config,
         )
 
-    event_preflight = evaluate_preflight(event_ctx, config)
+    event_preflight = evaluate_preflight(event_ctx, config, registry=active_registry)
     if not event_preflight.eligible:
         return _fail_review(
             reason_code=event_preflight.reason_code,
@@ -148,7 +171,7 @@ def run_review(
         )
 
     live_ctx_before = context_from_live_pr(event_ctx, live_pr_before)
-    live_preflight = evaluate_preflight(live_ctx_before, config)
+    live_preflight = evaluate_preflight(live_ctx_before, config, registry=active_registry)
     if not live_preflight.eligible:
         return _fail_review(
             reason_code=live_preflight.reason_code,
@@ -169,23 +192,57 @@ def run_review(
             reviewed_head_sha=live_ctx_before.head_sha,
         )
 
+    if live_ctx_before.base_sha != event_ctx.base_sha:
+        return _fail_review(
+            reason_code="BASE_SHA_MISMATCH_PRE",
+            reason_detail=(
+                f"Live PR base SHA ({live_ctx_before.base_sha}) differs from "
+                f"event base SHA ({event_ctx.base_sha}); failing closed"
+            ),
+            ctx=live_ctx_before,
+            config=config,
+        )
+
+    active_provider = provider or create_provider(
+        config.provider,
+        api_key=anthropic_api_key,
+        registry=active_registry,
+    )
+
     # Short-circuit disabled provider before touching compare diff or secrets.
-    active_provider = provider or create_provider(config.provider, api_key=anthropic_api_key)
-    if config.provider == "none":
+    if config.provider == "none" or active_provider.name == "none":
         resp = active_provider.review(
-            system_prompt="",
-            user_prompt="",
-            expected_head_sha=live_ctx_before.head_sha,
-            model=config.model,
+            ReviewRequest(
+                system_prompt="",
+                user_prompt="",
+                expected_head_sha=live_ctx_before.head_sha,
+                model=config.model,
+            )
         )
         return _fail_review(
             reason_code=resp.reason_code,
             reason_detail=resp.reason_detail,
             ctx=live_ctx_before,
             config=config,
+            provider_name=active_provider.name,
         )
 
-    # Fetch bounded immutable diff between base_sha and head_sha.
+    # Defense-in-depth: never permit non-enforcement-capable providers in enforce mode.
+    if config.mode == "enforce" and not active_provider.capabilities.enforcement_capable:
+        code = (
+            "MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE"
+            if active_provider.name == "mock"
+            else "PROVIDER_NOT_ENFORCEMENT_CAPABLE"
+        )
+        return _fail_review(
+            reason_code=code,
+            reason_detail=f"Provider {active_provider.name!r} cannot run in 'enforce' mode",
+            ctx=live_ctx_before,
+            config=config,
+            provider_name=active_provider.name,
+        )
+
+    # Fetch bounded, full-coverage immutable diff between base_sha and head_sha.
     try:
         diff_bundle, diff_code, diff_detail = github_client.get_compare_diff(
             live_ctx_before.repository,
@@ -193,6 +250,9 @@ def run_review(
             live_ctx_before.head_sha,
             max_files=config.max_files,
             max_diff_bytes=config.max_diff_bytes,
+            expected_changed_files=live_ctx_before.changed_files,
+            expected_additions=live_ctx_before.additions,
+            expected_deletions=live_ctx_before.deletions,
         )
     except GitHubAPIError as exc:
         return _fail_review(
@@ -200,6 +260,7 @@ def run_review(
             reason_detail=str(exc),
             ctx=live_ctx_before,
             config=config,
+            provider_name=active_provider.name,
         )
 
     if diff_bundle is None:
@@ -208,15 +269,18 @@ def run_review(
             reason_detail=diff_detail,
             ctx=live_ctx_before,
             config=config,
+            provider_name=active_provider.name,
         )
 
     system_prompt = build_system_prompt()
     user_prompt = build_user_prompt(live_ctx_before, diff_bundle)
     provider_resp = active_provider.review(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        expected_head_sha=live_ctx_before.head_sha,
-        model=config.model,
+        ReviewRequest(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            expected_head_sha=live_ctx_before.head_sha,
+            model=config.model,
+        )
     )
     if not provider_resp.ok:
         return _fail_review(
@@ -224,6 +288,7 @@ def run_review(
             reason_detail=provider_resp.reason_detail,
             ctx=live_ctx_before,
             config=config,
+            provider_name=active_provider.name,
         )
 
     verdict = parse_and_validate_verdict(
@@ -234,9 +299,10 @@ def run_review(
         pr_number=live_ctx_before.pr_number,
         provider=active_provider.name,
         model=config.model,
+        diff_bundle=diff_bundle,
     )
 
-    # Post-review TOCTOU check: re-fetch PR head SHA and require exact match.
+    # Post-review TOCTOU check: re-fetch live PR metadata and verify exact head/base/eligibility.
     try:
         live_pr_after = github_client.get_pull_request(event_ctx.repository, event_ctx.pr_number)
     except GitHubAPIError as exc:
@@ -246,6 +312,7 @@ def run_review(
             ctx=live_ctx_before,
             config=config,
             reviewed_head_sha=verdict.reviewed_head_sha,
+            provider_name=active_provider.name,
         )
 
     live_ctx_after = context_from_live_pr(event_ctx, live_pr_after)
@@ -259,9 +326,127 @@ def run_review(
             ctx=live_ctx_after,
             config=config,
             reviewed_head_sha=verdict.reviewed_head_sha,
+            provider_name=active_provider.name,
+        )
+
+    if live_ctx_after.base_sha != event_ctx.base_sha:
+        return _fail_review(
+            reason_code="BASE_SHA_MISMATCH_POST",
+            reason_detail=(
+                f"PR base SHA changed during review: expected {event_ctx.base_sha}, "
+                f"observed {live_ctx_after.base_sha}"
+            ),
+            ctx=live_ctx_after,
+            config=config,
+            reviewed_head_sha=verdict.reviewed_head_sha,
+            provider_name=active_provider.name,
+        )
+
+    live_preflight_after = evaluate_preflight(live_ctx_after, config, registry=active_registry)
+    if not live_preflight_after.eligible:
+        return _fail_review(
+            reason_code=live_preflight_after.reason_code,
+            reason_detail=(
+                f"PR eligibility changed during review: {live_preflight_after.reason_detail}"
+            ),
+            ctx=live_ctx_after,
+            config=config,
+            reviewed_head_sha=verdict.reviewed_head_sha,
+            provider_name=active_provider.name,
         )
 
     return verdict
+
+
+def build_review_comment_payload_b64(
+    verdict: ReviewVerdict,
+    *,
+    expected_head_sha: str,
+    enforcement_mode: str,
+) -> str:
+    """Encode a sanitized, bounded comment payload from a ReviewVerdict."""
+    if not is_valid_sha(expected_head_sha) or verdict.pr_number <= 0 or not verdict.repository:
+        return ""
+    payload = CommentPayload(
+        schema_version=COMMENT_PAYLOAD_SCHEMA_VERSION,
+        repository=verdict.repository,
+        pr_number=verdict.pr_number,
+        expected_head_sha=expected_head_sha,
+        reviewed_head_sha=verdict.reviewed_head_sha,
+        verdict=verdict.verdict,
+        reason_code=verdict.reason_code,
+        enforcement_mode=enforcement_mode,
+        gate_passed=False,  # Authoritative gate_passed is finalized only by the gate job.
+        provider=verdict.provider,
+        model=verdict.model,
+        blocking_count=verdict.blocking_count,
+        total_findings=len(verdict.findings),
+        deduplicated_count=verdict.deduplicated_count,
+        summary=verdict.summary,
+        findings=verdict.findings,
+    )
+    return encode_comment_payload(payload)
+
+
+def finalize_gate_comment_payload_b64(
+    *,
+    decision: GateDecision,
+    preflight_eligible: bool,
+    repository: str,
+    pr_number: int,
+    review_comment_payload_b64: str = "",
+) -> str:
+    """Produce final gate-bound sanitized comment payload (empty for ineligible/untrusted PRs)."""
+    if not preflight_eligible or not is_valid_sha(decision.expected_head_sha):
+        return ""
+    if not repository.strip() or pr_number <= 0:
+        return ""
+
+    findings = ()
+    blocking_count = 0
+    total_findings = 0
+    deduplicated_count = 0
+    summary = decision.reason_detail
+
+    if review_comment_payload_b64.strip():
+        try:
+            rev_payload = decode_comment_payload(review_comment_payload_b64)
+            if (
+                rev_payload.repository.lower() == repository.strip().lower()
+                and rev_payload.pr_number == pr_number
+                and rev_payload.expected_head_sha == decision.expected_head_sha
+            ):
+                findings = rev_payload.findings
+                blocking_count = rev_payload.blocking_count
+                total_findings = rev_payload.total_findings
+                deduplicated_count = rev_payload.deduplicated_count
+                # Preserve review summary only when consistent with final gate reason.
+                if decision.reason_code == rev_payload.reason_code or decision.gate_passed:
+                    summary = rev_payload.summary
+                else:
+                    summary = f"{decision.reason_detail}. Review note: {rev_payload.summary}"
+        except ValueError:
+            pass
+
+    final_payload = CommentPayload(
+        schema_version=COMMENT_PAYLOAD_SCHEMA_VERSION,
+        repository=repository.strip(),
+        pr_number=pr_number,
+        expected_head_sha=decision.expected_head_sha,
+        reviewed_head_sha=decision.reviewed_head_sha,
+        verdict=decision.verdict,
+        reason_code=decision.reason_code,
+        enforcement_mode=decision.enforcement_mode,
+        gate_passed=decision.gate_passed,
+        provider=decision.provider,
+        model=decision.model,
+        blocking_count=blocking_count,
+        total_findings=total_findings,
+        deduplicated_count=deduplicated_count,
+        summary=summary,
+        findings=findings,
+    )
+    return encode_comment_payload(final_payload)
 
 
 def run_gate(
@@ -277,6 +462,10 @@ def run_gate(
     reviewed_head_sha: str,
     exact_head_verified: bool,
     blocking_count: int = 0,
+    configured_provider: str = "none",
+    review_provider: str = "",
+    review_model: str = "",
+    registry: ProviderRegistry | None = None,
 ) -> GateDecision:
     """Delegate gate decision to policy.evaluate_gate."""
     return evaluate_gate(
@@ -291,58 +480,60 @@ def run_gate(
         reviewed_head_sha=reviewed_head_sha,
         exact_head_verified=exact_head_verified,
         blocking_count=blocking_count,
+        configured_provider=configured_provider,
+        review_provider=review_provider,
+        review_model=review_model,
+        registry=registry,
     )
 
 
-def format_preflight_summary(result: PreflightResult) -> str:
-    """Render concise Markdown summary for preflight."""
+def run_publish_comment(
+    *,
+    publish_enabled: bool,
+    comment_payload_b64: str,
+    event_name: str,
+    repository: str,
+    event_payload: dict[str, Any],
+    trust_config: GateConfig,
+    comment_client: GitHubCommentClient,
+) -> CommentPublishResult:
+    """Delegate optional deduplicated PR comment publishing to comment.publish_deduped_comment."""
+    return publish_deduped_comment(
+        publish_enabled=publish_enabled,
+        comment_payload_b64=comment_payload_b64,
+        event_name=event_name,
+        repository=repository,
+        event_payload=event_payload,
+        trust_config=trust_config,
+        comment_client=comment_client,
+    )
+
+
+def format_comment_publish_summary(result: CommentPublishResult) -> str:
+    """Render sanitized Markdown summary for the optional comment publishing job."""
+    safe_detail = sanitize_markdown_text(result.reason_detail, max_chars=500, single_line=True)
     return "\n".join(
         [
-            "### Claude Review Gate — Preflight",
-            f"- **Eligible:** `{str(result.eligible).lower()}`",
-            f"- **Reason:** `{result.reason_code}` — {result.reason_detail}",
-            f"- **Mode:** `{result.mode}`",
-            f"- **PR:** `{result.repository}#{result.pr_number}`",
-            f"- **Head SHA:** `{result.head_sha or 'n/a'}`",
+            "### Claude Review Gate — Optional Comment Publisher",
+            f"- **Action:** `{result.action}`",
+            f"- **Reason:** `{result.reason_code}` — {safe_detail}",
+            f"- **Comment ID:** `{result.comment_id if result.comment_id is not None else 'n/a'}`",
         ]
     )
 
 
-def format_review_summary(verdict: ReviewVerdict) -> str:
-    """Render defensive review findings summary without echoing raw untrusted prompt blobs."""
-    lines = [
-        "### Claude Review Gate — Read-Only Defensive Review",
-        f"- **Verdict:** `{verdict.verdict}` (`{verdict.reason_code}`)",
-        f"- **Exact Head Verified:** `{str(verdict.exact_head_verified).lower()}`",
-        f"- **Reviewed Head SHA:** `{verdict.reviewed_head_sha or 'n/a'}`",
-        f"- **Provider / Model:** `{verdict.provider}` / `{verdict.model}`",
-        f"- **Blocking Findings:** `{verdict.blocking_count}` (total `{len(verdict.findings)}`)",
-        "",
-        f"**Summary:** {verdict.summary}",
-    ]
-    if verdict.findings:
-        lines.append("")
-        lines.append("| Severity | Category | File | Line | Title |")
-        lines.append("| --- | --- | --- | --- | --- |")
-        for f in verdict.findings[:25]:
-            safe_file = f.file.replace("|", "\\|").replace("\n", " ")
-            safe_title = f.title.replace("|", "\\|").replace("\n", " ")
-            lines.append(
-                f"| `{f.severity}` | `{f.category}` | `{safe_file}` | {f.line} | {safe_title} |"
-            )
-    return "\n".join(lines)
-
-
-def format_gate_summary(decision: GateDecision) -> str:
-    """Render concise Markdown summary for the gate decision."""
-    return "\n".join(
-        [
-            "### Claude Review Gate — Final Decision",
-            f"- **Verdict:** `{decision.verdict}` (`{decision.reason_code}`)",
-            f"- **Enforcement Mode:** `{decision.enforcement_mode}`",
-            f"- **Gate Passed:** `{str(decision.gate_passed).lower()}`",
-            f"- **Expected Head SHA:** `{decision.expected_head_sha or 'n/a'}`",
-            f"- **Reviewed Head SHA:** `{decision.reviewed_head_sha or 'n/a'}`",
-            f"- **Detail:** {decision.reason_detail}",
-        ]
-    )
+__all__ = [
+    "append_step_summary",
+    "build_review_comment_payload_b64",
+    "finalize_gate_comment_payload_b64",
+    "format_comment_publish_summary",
+    "format_gate_summary",
+    "format_preflight_summary",
+    "format_review_summary",
+    "load_event_payload",
+    "run_gate",
+    "run_preflight",
+    "run_publish_comment",
+    "run_review",
+    "write_github_output",
+]
