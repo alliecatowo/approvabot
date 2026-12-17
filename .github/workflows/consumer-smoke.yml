@@ -8,16 +8,19 @@ concurrency:
 permissions: {}
 jobs:
   report:
+    name: consumer-advisory
     if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
-    uses: ./.github/workflows/claude-review-gate.yml
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@ff59307f01f46ebd996ceaa1cbe7873ff4749973
     permissions:
-      contents: read
-      pull-requests: read
+      contents: read # Resolve the pinned engine in this private repository.
+      pull-requests: read # Verify metadata for this pull request.
     with:
       mode: report-only
       opt_in_mode: always-same-repo
       provider: none
   verify:
+    name: verify
+    permissions: {}
     needs: report
     if: always() && needs.report.result != 'skipped'
     runs-on: ubuntu-24.04
@@ -30,10 +33,12 @@ jobs:
           ACTUAL: ${{ needs.report.outputs.expected_head_sha }}
           VERDICT: ${{ needs.report.outputs.verdict }}
           REASON: ${{ needs.report.outputs.reason_code }}
+          MODE: ${{ needs.report.outputs.enforcement_mode }}
           PASS: ${{ needs.report.outputs.gate_passed }}
         run: |
           test "$REPORT" = success
           test "$ACTUAL" = "$EXPECTED"
           test "$VERDICT" = FAIL
           test "$REASON" = PROVIDER_DISABLED
+          test "$MODE" = report-only
           test "$PASS" = false

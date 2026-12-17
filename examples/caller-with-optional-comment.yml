@@ -26,7 +26,7 @@ jobs:
   claude-review:
     name: claude-review-comment-preview
     # Pin to an immutable 40-char commit SHA of alliecatowo/claude-review-gate.
-    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@<PINNED_40_CHAR_COMMIT_SHA>
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@ff59307f01f46ebd996ceaa1cbe7873ff4749973
     permissions:
       contents: read # Required for read-only compare diff fetches
       pull-requests: read # Required for read-only PR metadata and exact-head verification
@@ -48,7 +48,7 @@ jobs:
     needs: claude-review
     if: always() && !cancelled() && needs.claude-review.outputs.comment_payload_b64 != ''
     # Pin to the same immutable 40-char commit SHA of alliecatowo/claude-review-gate.
-    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-comment.yml@<PINNED_40_CHAR_COMMIT_SHA>
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-comment.yml@ff59307f01f46ebd996ceaa1cbe7873ff4749973
     permissions:
       contents: read # Resolve the pinned private engine. No checkout.
       pull-requests: write # Required strictly to create or update the single deduplicated PR summary comment

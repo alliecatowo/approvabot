@@ -106,7 +106,7 @@ Pin callers strictly to an **immutable 40-character commit SHA** of `alliecatowo
 
 ### Verify one consumer before enforcement
 
-1. Replace every workflow SHA placeholder with the same reviewed release commit. The engine SHA inside that workflow is a separate pin. Protect the caller, its pin, and repository workflow policy with independent review. In a private installation, confirm that the target repository can resolve both resources with its existing Actions access.
+1. Confirm that the examples pin the same reviewed workflow commit as the consumer smoke test. The engine SHA inside that workflow is a separate pin. Protect the caller, its pin, and repository workflow policy with independent review. In a private installation, confirm that the target repository can resolve both resources with its existing Actions access.
 2. Start with the report-only caller and a synthetic same-repository PR. Apply the label and check for a successful `claude-review-advisory / report` with `verdict=FAIL`, `reason_code=PROVIDER_DISABLED` and `gate_passed=false`. Push a new commit and verify that the reported SHA follows it. This checks the caller and metadata path only.
 3. For a separately authorized Claude trial, set `provider: anthropic`, specify the exact response model ID and pass only `ANTHROPIC_API_KEY` as shown in the caller. The adapter accepts a completed assistant message with `end_turn`, matching model and text blocks only. Test clean, blocking and stale reviews against synthetic changes. If using comments, verify a second run updates the same bot comment without duplicates.
 4. In a controlled pilot, verify that the enforced check fails with a disabled provider, missing credentials, a blocking review or incomplete evidence. Confirm a clean review can pass only with explicit eligibility, approval, zero blocking findings and the configured model. Check that a failing repository test still blocks merge.
@@ -146,7 +146,8 @@ Because `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude
    git rev-parse HEAD
    PYTHONPATH=src python3 -m claude_review_gate.cli engine-digest
    ```
-3. Update the pinned `@<ENGINE_SHA>`, `expected_engine_sha`, and `expected_engine_digest` in `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude-review-comment.yml`, then run `PYTHONPATH=src python3 -m unittest discover -s tests -v` (which verifies exact git-commit and digest parity).
+3. Update the pinned `@<ENGINE_SHA>`, `expected_engine_sha`, and `expected_engine_digest` in `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude-review-comment.yml`. Commit both workflows together.
+4. Pin the caller examples and `.github/workflows/consumer-smoke.yml` to that workflow commit. Keep both the engine commit and workflow commit reachable on merge. Run `PYTHONPATH=src python3 -m unittest discover -s tests -v` in a full checkout to verify both pins and the package digest. The same-repository smoke uses the fully qualified workflow reference. A separate consumer trial is still necessary to verify cross-repository access.
 
 Preflight, gate and optional publishing use `contents: read` to resolve the pinned private engine. None checks out caller code or receives provider credentials.
 

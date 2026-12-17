@@ -31,6 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures"
 REUSABLE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "claude-review-gate.yml"
 COMMENT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "claude-review-comment.yml"
+SMOKE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "consumer-smoke.yml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "policy-tests.yml"
 ENGINE_ACTION = REPO_ROOT / ".github" / "actions" / "engine" / "action.yml"
 EXAMPLE_REPORT_ONLY = REPO_ROOT / "examples" / "caller-report-only.yml"
@@ -42,6 +43,7 @@ ALL_WORKFLOW_FILES = (
     REUSABLE_WORKFLOW,
     COMMENT_WORKFLOW,
     CI_WORKFLOW,
+    SMOKE_WORKFLOW,
     EXAMPLE_REPORT_ONLY,
     EXAMPLE_ENFORCED,
     EXAMPLE_WITH_COMMENT,
@@ -49,6 +51,7 @@ ALL_WORKFLOW_FILES = (
 READ_ONLY_WORKFLOW_FILES = (
     REUSABLE_WORKFLOW,
     CI_WORKFLOW,
+    SMOKE_WORKFLOW,
     EXAMPLE_REPORT_ONLY,
     EXAMPLE_ENFORCED,
 )
@@ -57,9 +60,9 @@ SHA_PINNED_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 TRUSTED_ENGINE_USES_RE = re.compile(
     rf"^{re.escape(TRUSTED_ENGINE_REPOSITORY)}/\.github/actions/engine@([0-9a-f]{{40}})$"
 )
-EXAMPLE_PLACEHOLDER_PIN_RE = re.compile(
+CALLER_PIN_RE = re.compile(
     rf"^{re.escape(TRUSTED_ENGINE_REPOSITORY)}/\.github/workflows/"
-    r"(?:claude-review-gate|claude-review-comment)\.yml@<PINNED_40_CHAR_COMMIT_SHA>$"
+    r"(claude-review-gate|claude-review-comment)\.yml@([0-9a-f]{40})$"
 )
 INLINE_EXPR_RE = re.compile(r"\$\{\{")
 VALID_MODEL = "claude-sonnet-4-5-20250929"
@@ -173,16 +176,13 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
 
     def test_all_uses_pinned_and_checkout_hardened(self) -> None:
         for wf in ALL_WORKFLOW_FILES:
-            is_example = wf.parent.name == "examples"
             data = _load_yaml(wf)
             for job_name, job in data.get("jobs", {}).items():
                 job_uses = job.get("uses")
                 if job_uses:
-                    ok = bool(SHA_PINNED_RE.fullmatch(job_uses)) or (
-                        is_example and bool(EXAMPLE_PLACEHOLDER_PIN_RE.fullmatch(job_uses))
-                    )
-                    self.assertTrue(
-                        ok, f"{wf.name} job {job_name!r} uses unpinned/untrusted ref {job_uses!r}"
+                    self.assertRegex(
+                        job_uses, CALLER_PIN_RE,
+                        f"{wf.name} job {job_name!r} uses unpinned/untrusted ref {job_uses!r}",
                     )
                 for step in job.get("steps", []):
                     uses = step.get("uses")
@@ -195,6 +195,33 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                             with_cfg = step.get("with", {})
                             self.assertIs(with_cfg.get("persist-credentials"), False)
                             self.assertIs(with_cfg.get("submodules"), False)
+
+    def test_consumer_smoke_and_examples_pin_the_current_reusable_workflows(self) -> None:
+        pins = set()
+        for path in (SMOKE_WORKFLOW, EXAMPLE_REPORT_ONLY, EXAMPLE_ENFORCED, EXAMPLE_WITH_COMMENT):
+            for name, job in _load_yaml(path)["jobs"].items():
+                if path == SMOKE_WORKFLOW and name == "verify":
+                    continue
+                pin = CALLER_PIN_RE.fullmatch(job["uses"])
+                self.assertIsNotNone(pin)
+                workflow, sha = pin.groups()
+                expected = "claude-review-comment" if name == "publish-comment" else "claude-review-gate"
+                self.assertEqual(workflow, expected)
+                pins.add(sha)
+        self.assertEqual(len(pins), 1)
+        smoke = _load_yaml(SMOKE_WORKFLOW)["jobs"]["report"]
+        self.assertEqual(smoke["with"]["mode"], "report-only")
+        self.assertEqual(smoke["with"]["provider"], "none")
+        self.assertNotIn("secrets", smoke)
+        git_dir = REPO_ROOT / ".git"
+        if git_dir.exists() and not (git_dir / "shallow").exists():
+            sha = pins.pop()
+            for path in (REUSABLE_WORKFLOW, COMMENT_WORKFLOW):
+                pinned = subprocess.check_output(
+                    ["git", "show", f"{sha}:{path.relative_to(REPO_ROOT).as_posix()}"],
+                    cwd=REPO_ROOT,
+                )
+                self.assertEqual(pinned, path.read_bytes(), f"Refresh the consumer pin for {path.name}")
 
     def test_no_expression_interpolation_in_run_blocks(self) -> None:
         for wf in ALL_WORKFLOW_FILES:
