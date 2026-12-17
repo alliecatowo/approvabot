@@ -2,7 +2,15 @@
 
 A clean-room, fail-closed, read-only GitHub Actions reusable reviewer gate (`workflow_call`) designed to run safely in external consumer repositories and pair cleanly with required human reviews and protected native GitHub auto-merge.
 
-## Security Guarantees
+## Reviews in this repository
+
+The [local ApprovaBot workflow](.github/workflows/approvabot-pr.yml) runs after the offline policy tests pass on an owner-authored, non-draft pull request from this repository. The owner must also have triggered the test run. Forks and external contributions are excluded.
+
+For eligible changes, ApprovaBot sends the bounded public diff to Anthropic using workload identity federation. A separate job posts a review comment tied to the exact head and base commits. This publisher cannot approve or merge, even if GitHub Actions approvals are enabled later.
+
+Calling the reusable gate from another repository does not enable this local workflow or change the consumer’s approval settings.
+
+## Security Guarantees for the Reusable Gate
 
 - **Pinned trusted engine trust root (never caller or PR code):** The reusable workflows **never** use `github.workflow_ref`, `github.workflow_sha`, arbitrary `gate_ref_override` inputs, or `actions/checkout` of caller code. Every step executes the pinned composite engine action `alliecatowo/claude-review-gate-action/.github/actions/engine@<IMMUTABLE_40_CHAR_SHA>`, verifies repository/ref/workspace isolation and the exact SHA-256 manifest digest of `src/claude_review_gate/` before import, and runs Python in isolated mode (`python3 -I`).
 - **Read-only core review & gate:** Zero write permissions in `.github/workflows/claude-review-gate.yml` (`preflight` and `gate` run with `permissions: { contents: read }`; `review` runs with `contents: read` and `pull-requests: read` only). `GitHubReadOnlyClient` implements HTTP `GET` only, and `AnthropicProvider` sends zero `tools` or `tool_choice`.
