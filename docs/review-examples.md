@@ -28,7 +28,7 @@ Clarifies how to turn retries off and how the delay grows.
 - **Head:** [`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`](https://github.com/owner/repo/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
 - **Reviewed:** the full diff, 1 file (+2/-1) and nearby unchanged code from 1 file; no test files changed. No code was run.
 - **CI:** [Offline Policy & Security Tests](https://github.com/owner/repo/actions/runs/4242) passed on this head. Other checks were not read.
-- **Follows:** the review of `ccccccc`; 1 earlier line comment did not recur.
+- **Follows:** the review of `ccccccc`; 1 earlier line comment unmatched in this review.
 
 ### Notes
 - **The delay has no stated upper limit** · [`docs/retries.md:9`](https://github.com/owner/repo/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/docs/retries.md#L9)

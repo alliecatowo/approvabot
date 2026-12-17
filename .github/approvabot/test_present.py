@@ -240,9 +240,9 @@ class TestWording(unittest.TestCase):
             self.assertIn(f"**Defect {n}**", report["body"])
             self.assertNotEqual(f"Breaks {n}." in posted, f"Breaks {n}." in report["body"])
 
-    def test_follow_up_counts_comments_that_did_not_recur(self):
+    def test_follow_up_counts_unmatched_comments(self):
         report = rendered({"b.py": CHARGE}, [], head=OLD, spots={("b.py", "RIGHT", 5): 5})
-        self.assertIn("the review of `ccccccc`; 1 earlier line comment did not recur.", report["body"])
+        self.assertIn("the review of `ccccccc`; 1 earlier line comment unmatched in this review.", report["body"])
 
 
 def example_document():

@@ -165,6 +165,20 @@ class TestReview(Harness):
         self.verdict["findings"], self.stop_reason = [], "max_tokens"
         self.assertRaises(ValueError, review.review, ENV)
 
+    def test_two_findings_at_one_location_keep_their_own_threads(self):
+        self.verdict["findings"] = [FINDING, dict(FINDING, category="security", title="Exposure")]
+        comments = review.review(ENV)["comments"]
+        self.assertEqual(len(comments), 2)
+        self.bot_comments = [dict(user={"login": "github-actions[bot]"}, id=i, path=c["path"],
+                                  side=c["side"], line=c["line"],
+                                  body=f"x\n\n<!-- approvabot-finding:{c['id']} -->")
+                             for i, c in enumerate(comments, 10)]
+        self.pr = [deepcopy(PR) for _ in range(3)]
+        report = review.review(ENV)
+        self.assertEqual(report["comments"], [])
+        for number in (10, 11):
+            self.assertEqual(report["body"].count(f"#discussion_r{number}"), 1)
+
     def test_second_head_links_the_open_thread_instead_of_repeating_it(self):
         self.verdict["findings"] = [FINDING]
         [comment] = review.review(ENV)["comments"]

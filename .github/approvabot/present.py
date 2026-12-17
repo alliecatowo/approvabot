@@ -238,15 +238,13 @@ def headline(result, placement):
 
 
 def _earlier(items, history):
-    """Match findings to existing comments by current position, then by unchanged code."""
-    found = {}
+    """Reserve exact matches first so two defects on one line retain distinct threads."""
+    found = {item.key: history.keys[item.key] for item in items
+             if item.finding.line and item.key in history.keys}
     for item in items:
         spot = (item.finding.file, item.finding.side, item.finding.line)
-        if spot in history.spots:
-            found[item.key] = history.spots[spot]
-    for item in items:
-        comment = history.keys.get(item.key)
-        if item.finding.line and item.key not in found and comment and comment not in found.values():
+        comment = history.spots.get(spot)
+        if item.key not in found and comment and comment not in found.values():
             found[item.key] = comment
     return found
 
@@ -261,8 +259,8 @@ def _scope_lines(scope, diff, history, earlier):
              f"- **CI:** [{scope.ci_name}](https://github.com/{scope.repo}/actions/runs/{scope.ci_run}) "
              "passed on this head. Other checks were not read."]
     if history.head:
-        gone = len(set(history.spots.values()) - set(earlier.values()))
-        note = f"; {_count(gone, 'earlier line comment')} did not recur" if gone else ""
+        gone = len((set(history.keys.values()) | set(history.spots.values())) - set(earlier.values()))
+        note = f"; {_count(gone, 'earlier line comment')} unmatched in this review" if gone else ""
         lines.append(f"- **Follows:** the review of `{history.head[:7]}`{note}.")
     return lines
 
