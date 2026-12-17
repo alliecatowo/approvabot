@@ -37,7 +37,7 @@ jobs:
       opt_in_label: "claude-review"
       # Keep provider: 'none' and model: '' during offline/dry-run validation.
       # When enabling live Claude reviews, set provider: 'anthropic', specify an
-      # explicit active Claude API model ID from the catalog linked in README.md, and
+      # explicit active Claude API model ID compatible with the adapter (see README.md), and
       # uncomment the explicit secret block below (never use 'secrets: inherit').
       provider: "none"
       model: ""
