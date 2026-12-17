@@ -1,0 +1,47 @@
+name: Consumer smoke
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: smoke-caller-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  report:
+    name: consumer-advisory
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    uses: alliecatowo/claude-review-gate-action/.github/workflows/claude-review-gate.yml@5aadac657a127a41cc94c33ef5ff40f4465d9868
+    permissions:
+      contents: read # Resolve the pinned engine in this private repository.
+      pull-requests: read # Verify metadata for this pull request.
+    with:
+      mode: report-only
+      opt_in_mode: always-same-repo
+      provider: none
+  verify:
+    name: verify
+    permissions: {}
+    needs: report
+    if: always() && needs.report.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require a completed report without any approval
+        env:
+          REPORT: ${{ needs.report.result }}
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          ACTUAL: ${{ needs.report.outputs.expected_head_sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          ACTUAL_BASE: ${{ needs.report.outputs.expected_base_sha }}
+          VERDICT: ${{ needs.report.outputs.verdict }}
+          REASON: ${{ needs.report.outputs.reason_code }}
+          MODE: ${{ needs.report.outputs.enforcement_mode }}
+          PASS: ${{ needs.report.outputs.gate_passed }}
+        run: |
+          test "$REPORT" = success
+          test "$ACTUAL" = "$EXPECTED"
+          test "$ACTUAL_BASE" = "$EXPECTED_BASE"
+          test "$VERDICT" = FAIL
+          test "$REASON" = PROVIDER_DISABLED
+          test "$MODE" = report-only
+          test "$PASS" = false
