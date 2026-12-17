@@ -78,9 +78,9 @@ class TestAdapter(Harness):
         self.verdict["findings"] = [dict(FINDING, line=2, evidence="# The limit is in seconds.")]
         report = review.review(ENV)
         self.assertIn("B2: # The limit is in seconds.", self.requests[0]["messages"][0]["content"])
-        self.assertIn("nearby unchanged code from 1 file", report["body"])
+        self.assertEqual(report["body"], "")
         self.assertEqual(report["comments"], [])
-        self.assertIn("1 reported finding withheld", report["body"])
+        self.assertEqual(report["fallback"], "")
 
     def test_context_problems_never_cost_the_review(self):
         for problem in (ValueError(), TimeoutError(), "value = 9", "value = 1\ntoken = 'AKIA" + "A" * 16 + "'"):

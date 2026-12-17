@@ -97,15 +97,15 @@ class TestPublisher(unittest.TestCase):
         self.script["publish"](self.env())
         self.script["publish"](self.env())
         [posted] = self.reviews
-        self.assertTrue(posted["body"].startswith(f"<!-- approvabot:9:{BASE}:{HEAD} -->\nOverview"))
+        self.assertRegex(posted["body"], r"^<!-- approvabot:[0-9a-f]{64} -->\nOverview")
         self.assertEqual(posted["comments"], [dict(
             path="example.py", line=1, side="RIGHT",
             body="Too high.\n\n<!-- approvabot-finding:0123456789abcdef -->")])
         self.assertEqual(self.writes, 1)
 
     def test_clean_review_sends_no_comment_list(self):
-        self.script["publish"](self.env(comments=[]))
-        self.assertNotIn("comments", self.reviews[0])
+        self.script["publish"](self.env(body="", fallback="", comments=[]))
+        self.assertEqual(self.writes, 0)
 
     def test_refused_anchor_posts_the_text_version_once(self):
         self.failures = [self.script["Unattachable"]()]
@@ -140,7 +140,7 @@ class TestPublisher(unittest.TestCase):
 
     def test_report_is_rechecked_before_any_write(self):
         for changes in (dict(v=2), dict(pr=8), dict(head="d" * 40), dict(base="d" * 40), dict(extra=1),
-                        dict(body="no head"), dict(body=HEAD + "<!-- marker -->"), dict(fallback=HEAD + "x" * 16000),
+                        dict(body=42), dict(body=HEAD + "<!-- marker -->"), dict(fallback=HEAD + "x" * 16000),
                         dict(comments=[self.comment] * 2), dict(comments={})):
             with self.subTest(changes=str(changes)[:80]):
                 self.assertRaises(ValueError, self.script["publish"], self.env(**changes))

@@ -8,7 +8,7 @@ The [local ApprovaBot workflow](.github/workflows/approvabot-pr.yml) runs after 
 
 For eligible changes, ApprovaBot makes one bounded Anthropic call using workload identity federation. It sends the public diff and, when they fit, nearby unchanged lines from the merge base. A separate job posts one review tied to the exact head and base commits. This publisher cannot approve or merge, even if GitHub Actions approvals are enabled later.
 
-The review starts with a verdict, the reviewed head and what was checked, then lists findings as **Blocking**, **Should fix** or **Notes**. Blocking and Should fix findings whose quoted code matches a changed line become line comments. Everything else stays in the overview, and findings whose quote cannot be found are withheld and counted. See [example reviews](docs/review-examples.md) and the [evaluation cases](evaluation/cases.py).
+New actionable findings appear on the affected lines. Findings that cannot be attached stay in a short review body. Clean runs, informational notes and repeated findings produce no public comment. The review run retains revision checks internally. See [examples](docs/review-examples.md) and the [evaluation cases](evaluation/cases.py).
 
 Run the local checks with Python 3.9 or later:
 

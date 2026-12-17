@@ -121,14 +121,13 @@ class Harness(unittest.TestCase):
 class TestReview(Harness):
     def test_clean(self):
         report = review.review(ENV)
-        self.assertIn("No issues found", report["body"])
+        self.assertEqual(report["body"], "")
         self.assertEqual((report["comments"], self.messages, self.pr), ([], 1, []))
 
     def test_finding_becomes_a_line_comment(self):
         self.verdict["findings"] = [FINDING]
         report = review.review(ENV)
-        self.assertIn("1 blocking finding", report["body"])
-        self.assertIn("example.py:1", report["body"])
+        self.assertEqual(report["body"], "")
         [comment] = report["comments"]
         self.assertEqual((comment["path"], comment["line"], comment["side"]), ("example.py", 1, "RIGHT"))
         self.assertIn("Restore the limit.", comment["body"])
@@ -147,8 +146,7 @@ class TestReview(Harness):
         fake = dict(FINDING, line=2, evidence="not in this diff", title="Unverified claim")
         self.verdict["findings"] = [fake]
         report = review.review(ENV)
-        self.assertIn("Incomplete: a possible blocker could not be verified", report["body"])
-        self.assertIn("1 reported finding withheld", report["body"])
+        self.assertEqual(report["body"], "")
         self.assertNotIn("Unverified claim", report["body"] + report["fallback"])
         self.assertEqual(report["comments"], [])
         # The verified sibling survives, which the engine's all-or-nothing check would lose.
@@ -156,7 +154,7 @@ class TestReview(Harness):
         self.verdict["findings"] = [fake, FINDING]
         report = review.review(ENV)
         self.assertEqual(len(report["comments"]), 1)
-        self.assertIn("1 reported finding withheld", report["body"])
+        self.assertEqual(report["body"], "")
 
     def test_malformed_or_cut_off_output_publishes_nothing(self):
         self.verdict["findings"] = [dict(FINDING, severity="urgent")]
@@ -176,10 +174,9 @@ class TestReview(Harness):
         self.pr = [deepcopy(PR) for _ in range(3)]
         report = review.review(ENV)
         self.assertEqual(report["comments"], [])
-        for number in (10, 11):
-            self.assertEqual(report["body"].count(f"#discussion_r{number}"), 1)
+        self.assertEqual(report["body"], "")
 
-    def test_second_head_links_the_open_thread_instead_of_repeating_it(self):
+    def test_second_head_suppresses_repeated_open_thread(self):
         self.verdict["findings"] = [FINDING]
         [comment] = review.review(ENV)["comments"]
         old = "c" * 40
@@ -195,16 +192,13 @@ class TestReview(Harness):
                 self.verdict["findings"] = [dict(FINDING, title="Limit was doubled")]
                 report = review.review(ENV)
                 self.assertEqual(len(report["comments"]), posted)
-                self.assertEqual("#discussion_r77" in report["body"], not posted)
-                self.assertIn("1 blocking finding", report["body"])
-                self.assertIn("the review of `ccccccc`", report["body"])
-        # Another category or defect on that line is not repeated inline, but its detail is shown.
+                self.assertEqual(report["body"], "")
+        # A different category is a distinct finding, even on a previously discussed line.
         self.pr, self.bot_comments = [deepcopy(PR) for _ in range(3)], [thread]
         self.verdict["findings"] = [dict(FINDING, title="Negative allowed", category="reliability",
                                          description="A negative limit never expires.")]
         report = review.review(ENV)
-        self.assertEqual(report["comments"], [])
-        self.assertIn("A negative limit never expires.", report["body"])
+        self.assertIn("A negative limit never expires.", report["comments"][0]["body"])
 
     def test_unreadable_comment_history_keeps_the_review_without_line_comments(self):
         self.verdict["findings"] = [FINDING]
@@ -213,7 +207,7 @@ class TestReview(Harness):
             report = review.review(ENV)
             self.assertEqual(report["comments"], [])
             self.assertIn("Restore the limit.", report["body"])
-            self.assertIn("could not be read", report["body"])
+            self.assertNotIn("could not be read", report["body"])
 
     def test_guards_precede_network(self):
         for key in ("PR", "HEAD_SHA", "BASE_SHA", "GITHUB_EVENT_NAME", "GITHUB_WORKFLOW_REF",

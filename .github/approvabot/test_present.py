@@ -213,21 +213,18 @@ class TestWording(unittest.TestCase):
         for path in sources:
             self.assertIsNone(present._INVISIBLE.search(path.read_text(encoding="utf-8")), path.name)
 
-    def test_verdict_separates_blockers_notes_and_gaps(self):
-        charge, refund = "    if order.total_cents < 0:", "    if cents > order.paid_cents:"
-        for findings, verdict, text in (
-            ([], "PASS", "🟢 No issues found"),
-            ([finding("b.py", 5, charge, severity="info")], "PASS", "🟢 No blockers, notes only"),
-            ([finding("b.py", 5, charge, severity="low")], "PASS", "🟡 1 non-blocking finding\n"),
-            ([finding("b.py", 5, charge), finding("b.py", 20, refund, severity="info")], "PASS",
-             "🔴 1 blocking finding\n"),
-            ([finding("b.py", 5, "gone()")], "FAIL", "⚪ Incomplete: a possible blocker could not be verified"),
-            ([finding("b.py", 5, "gone()", severity="low")], "PASS",
-             "⚪ Incomplete: some findings could not be verified"),
-            ([], "FAIL", "⚪ Inconclusive"),
-        ):
-            with self.subTest(text):
-                self.assertIn("## ApprovaBot: " + text, rendered({"b.py": CHARGE}, findings, verdict=verdict)["body"])
+    def test_quiet_without_new_actionable_findings(self):
+        for findings in ([], [finding("b.py", 5, "if order.total_cents < 0:", severity="info")],
+                         [finding("b.py", 5, "missing quote")]):
+            report = rendered({"b.py": CHARGE}, findings)
+            self.assertEqual((report["body"], report["fallback"], report["comments"]), ("", "", []))
+
+    def test_unanchored_finding_has_only_actionable_text(self):
+        report = rendered({"net.py": TWICE}, [finding("net.py", 31, "wait = timeout_s * 1000")])
+        self.assertEqual(report["comments"], [])
+        self.assertIn("Something breaks.", report["body"])
+        for noise in (HEAD, BASE, "claude-", "tokens", "CI:", "Reviewed:", "##", "Advisory"):
+            self.assertNotIn(noise, report["body"])
 
     def test_line_comment_limit_keeps_the_rest_in_the_overview(self):
         rows = "\n".join(f"+value_{n} = compute({n})" for n in range(1, 13))
@@ -237,12 +234,12 @@ class TestWording(unittest.TestCase):
         self.assertEqual(len(report["comments"]), present.MAX_INLINE)
         posted = " ".join(c["body"] for c in report["comments"])
         for n in range(1, 13):
-            self.assertIn(f"**Defect {n}**", report["body"])
+            self.assertIn(f"**Defect {n}**", report["fallback"])
             self.assertNotEqual(f"Breaks {n}." in posted, f"Breaks {n}." in report["body"])
 
     def test_follow_up_counts_unmatched_comments(self):
         report = rendered({"b.py": CHARGE}, [], head=OLD, spots={("b.py", "RIGHT", 5): 5})
-        self.assertIn("the review of `ccccccc`; 1 earlier line comment unmatched in this review.", report["body"])
+        self.assertEqual(report["body"], "")
 
 
 def example_document():
@@ -276,13 +273,13 @@ def example_document():
     clean = rendered({"rules/load.py": RULES}, [],
                      "Rewrites two comments about rule parsing. Runtime behavior is unchanged.")
     parts = ["# Example reviews\n\nMade by `.github/approvabot/present.py` from hand-written findings. "
-             "`test_present.py` fails if this file\nand the renderer disagree. The links are placeholders.\n"]
+             "`test_present.py` fails if this file\nand the renderer disagree.\n"]
     for title, report in (("Clean", clean), ("Informational", notes), ("Blocking", blocking)):
-        parts.append(f"---\n\n# {title}\n\n{report['body']}")
+        parts.append(f"---\n\n# {title}\n\n" + (report["body"] or ("Inline comments only." if report["comments"] else "No public comment.")))
         for item in report["comments"]:
             where = "removed line" if item["side"] == "LEFT" else "line"
             parts.append(f"#### Line comment on `{item['path']}`, {where} {item['line']}\n\n{item['body']}\n")
-    return "\n".join(parts)
+    return "\n\n".join(parts)
 
 
 class TestExamples(unittest.TestCase):

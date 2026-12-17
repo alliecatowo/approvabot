@@ -208,8 +208,11 @@ def history(e):
     pr, head, base = e["PR"], e["HEAD_SHA"], e["BASE_SHA"]
     reviews = get(f"/pulls/{pr}/reviews?per_page=100")
     require(isinstance(reviews, list) and len(reviews) < 100)
+    receipt = hashlib.sha256(f"{pr}:{base}:{head}".encode()).hexdigest()
     last = ""
     for item in filter(ours, reviews):  # Oldest first.
+        if item["commit_id"] == head and (item["body"] or "").startswith(f"<!-- approvabot:{receipt} -->"):
+            return None
         mark = REVIEW_MARKER.match(item["body"] or "")
         if mark and mark.group(1) == pr and item["commit_id"] == mark.group(3):
             if mark.group(2, 3) == (base, head):
@@ -340,6 +343,9 @@ if __name__ == "__main__":
         record_stage("report encoding")
         if checked is None:
             print("Already reviewed this exact pair.")
+            sys.exit(0)
+        if not checked["body"] and not checked["comments"]:
+            print("No new publishable findings.")
             sys.exit(0)
         encoded = json.dumps(checked, separators=(",", ":")).encode()
         require(len(encoded) <= MAX_PAYLOAD_BYTES)
