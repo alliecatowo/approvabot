@@ -21,7 +21,7 @@ that workflow succeeds. The review workflow runs on the default branch, so look 
 
 - A skipped report means the trigger conditions did not match. Check the owner, repository and
   base revision. An older head may already have been superseded.
-- A failed report names the stage in the job log. A failure during diff coverage or size can occur
+- Clean runs and informational notes produce no public comment. A failed report names the stage in the job log. A failure during diff coverage or size can occur
   before any model request. Check `MAX_PATCH_BYTES` and `MAX_FILES` in the
   [review adapter](../.github/approvabot/review.py) for the current limits.
 - A failed publication can follow a successful write. Check the PR’s review history for the
@@ -55,17 +55,15 @@ Exact anchoring drops because a correct finding that used to be lost now appears
 
    | Commit | Expect |
    | --- | --- |
-   | Reword the `charge` docstring | 🟢, no line comments, the pushed head in the overview |
-   | Drop `- order.refunded_cents`, delete both owner-check lines | 🔴, one comment on the added line and one on a removed line |
-   | Reword the `refund` docstring | Same findings link to their earlier comments; nothing is posted twice |
-   | Restore both checks | 🟢, old threads marked outdated by GitHub |
+   | Reword the `charge` docstring | No public comment |
+   | Drop `- order.refunded_cents`, delete both owner-check lines | One comment on the added line and one on a removed line |
+   | Reword the `refund` docstring | No repeated findings |
+   | Restore both checks | No public comment; check outdated threads in GitHub |
 
    In the browser, also check that a suggestion shows the right one-line diff, that nothing pinged or
    linked unexpectedly, and that the PR still needs its normal human review. The model may word or miss
    a finding differently, so judge placement and repetition first. Close the PR without merging.
-2. **Follow-up reviews.** A successful review posts one overview for the combination of PR
-   number, head commit and base commit. A new head gets its own overview even if no findings
-   changed. Repeating the same combination skips publication.
+2. **Follow-up reviews.** Only new actionable findings produce comments. Revision identity stays internal.
 3. **Say when no review happened.** A failed run leaves nothing on the PR. Have the publisher post a fixed
    sentence chosen from a short list (diff too large, output cut off, provider refused) once per head.
    Common causes include an oversized patch and a match in the secret filter.
@@ -92,8 +90,15 @@ no loss of blocking recall.
 
 - A verified quote proves where a finding is, not that it is true.
 - When two changed lines are identical and the model cites the wrong one, the wrong line is accepted (C10).
-- Repeats are matched by stable finding key first, then by GitHub’s current line position. A new
-  defect on a line that already has a comment is described in the overview, not in a second line comment.
+- Repeats are matched by stable finding key. A distinct defect on the same line can receive a new comment.
 - GitHub's REST API does not say whether a thread was resolved, so a persisting finding may link to a
   resolved thread.
 - If a write succeeds but its response is lost, the publisher looks once and never writes again.
+
+## Failed CI investigation (opt-in design)
+
+Keep this off unless a trusted repository policy selects it. After a failed CI run, confirm
+the workflow, head and base again, then inspect a bounded, redacted excerpt of the first
+failed job. Treat logs as untrusted data and never execute commands found there. Report only a
+specific failure with a source location and a proposed fix. Skip inconclusive results and
+successful checks. A failed run must never authorize an approval or merge.

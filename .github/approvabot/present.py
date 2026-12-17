@@ -8,16 +8,13 @@ from collections import Counter, namedtuple
 from dataclasses import replace
 import hashlib
 import re
-import urllib.parse
 
 from claude_review_gate.diff import normalize_ws, validate_finding_against_diff
-from claude_review_gate.models import BLOCKING_SEVERITIES
 from claude_review_gate.sanitize import deduplicate_findings, redact_secrets, sanitize_markdown_text
 
 MAX_INLINE = 10
 MIN_QUOTE = 6
 HARD_SENTENCE = 600
-GROUPS = (("Blocking", ("critical", "high")), ("Should fix", ("medium", "low")), ("Notes", ("info",)))
 
 # finding.line == 0 means the quoted code is in this file's diff but has no unique changed line.
 Item = namedtuple("Item", "finding key replacement")
@@ -36,7 +33,6 @@ _GAP = chr(0x200B)  # Zero-width space: breaks a mention, link or reference with
 _URL = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]*://|www\.)[^\s`]+")
 _SENTENCE = re.compile(r"(?<=[.!?])([\"')]*)\s+(?=[\"'(`]*[A-Z0-9`])")
 _ABBREVIATION = re.compile(r"(?i)\b(?:e\.g|i\.e|etc|vs|cf|approx|no)\.$")
-_TEST_PATH = re.compile(r"(?i)(?:^|/)(?:tests?|__tests__|specs?)/|(?:^|/)test_[^/]*$|[._-](?:test|spec)\.[^/]+$")
 
 
 def specific(quote, text):
@@ -189,118 +185,35 @@ def _title(finding):
     return prose(finding.title).rstrip(".")
 
 
-def _where(finding, scope):
-    if finding.side == "LEFT" and finding.line:
-        # Old line numbers belong to the merge base, so a base-tip link could be wrong.
-        return f"{code(finding.file)} (removed line {finding.line})"
-    if not finding.line:
-        return code(finding.file)
-    path = urllib.parse.quote(finding.file)
-    return (f"[{code(f'{finding.file}:{finding.line}')}]"
-            f"(https://github.com/{scope.repo}/blob/{scope.head}/{path}#L{finding.line})")
-
-
 def _detail(finding):
     return [prose(finding.description), f"**Fix:** {prose(finding.recommendation)}"]
 
 
-def _group(finding):
-    return next(name for name, severities in GROUPS if finding.severity in severities)
-
-
 def line_comment(item):
     finding = item.finding
-    blocks = [f"**{_group(finding)} ({finding.severity} {finding.category}): {_title(finding)}**"]
+    blocks = [f"**{_title(finding)}**"]
     blocks += _detail(finding)
     if item.replacement is not None:
         blocks.append(f"```suggestion\n{item.replacement}\n```")
     return "\n\n".join(blocks)
 
 
-def _count(number, noun):
-    return f"{number} {noun}" + ("" if number == 1 else "s")
-
-
-def headline(result, placement):
-    blocking = sum(item.finding.severity in BLOCKING_SEVERITIES for item in placement.items)
-    if blocking:
-        return "🔴 " + _count(blocking, "blocking finding")
-    if any(f.severity in BLOCKING_SEVERITIES for f in placement.withheld):
-        return "⚪ Incomplete: a possible blocker could not be verified"
-    if result.verdict != "PASS":
-        return "⚪ Inconclusive: the reviewer did not pass this, but named no verified blocker"
-    fixes = sum(_group(item.finding) == "Should fix" for item in placement.items)
-    if fixes:
-        return "🟡 " + _count(fixes, "non-blocking finding")
-    if placement.withheld:
-        return "⚪ Incomplete: some findings could not be verified"
-    return "🟢 No blockers, notes only" if placement.items else "🟢 No issues found"
-
-
-def _earlier(items, history):
-    """Reserve exact matches first so two defects on one line retain distinct threads."""
-    found = {item.key: history.keys[item.key] for item in items
-             if item.finding.line and item.key in history.keys}
-    for item in items:
-        spot = (item.finding.file, item.finding.side, item.finding.line)
-        comment = history.spots.get(spot)
-        if item.key not in found and comment and comment not in found.values():
-            found[item.key] = comment
-    return found
-
-
-def _scope_lines(scope, diff, history, earlier):
-    tests = sum(bool(_TEST_PATH.search(item.filename)) for item in diff.files)
-    changed = f"{_count(len(diff.files), 'file')} (+{diff.total_additions}/-{diff.total_deletions})"
-    tested = f"{_count(tests, 'test file')} changed" if tests else "no test files changed"
-    context = f" and nearby unchanged code from {_count(scope.context_files, 'file')}" if scope.context_files else ""
-    lines = [f"- **Head:** [`{scope.head}`](https://github.com/{scope.repo}/commit/{scope.head})",
-             f"- **Reviewed:** the full diff, {changed}{context}; {tested}. No code was run.",
-             f"- **CI:** [{scope.ci_name}](https://github.com/{scope.repo}/actions/runs/{scope.ci_run}) "
-             "passed on this head. Other checks were not read."]
-    if history.head:
-        gone = len((set(history.keys.values()) | set(history.spots.values())) - set(earlier.values()))
-        note = f"; {_count(gone, 'earlier line comment')} unmatched in this review" if gone else ""
-        lines.append(f"- **Follows:** the review of `{history.head[:7]}`{note}.")
-    return lines
-
-
 def render(result, placement, diff, history, scope):
-    """Return the review body, its line comments, and a body that stands alone without them."""
-    earlier = _earlier(placement.items, history)
-    actionable = [i for i in placement.items if i.finding.line and i.finding.severity != "info"]
-    inline = [i for i in actionable if i.key not in earlier][:MAX_INLINE] if history.known else []
-    inline_keys = {i.key for i in inline}
-
-    def body(attached):
-        lines = [f"## ApprovaBot: {headline(result, placement)}"]
-        if not placement.withheld:  # The summary could repeat a claim that was just withheld.
-            lines.append(prose(result.summary, 400))
-        lines.append("\n".join(_scope_lines(scope, diff, history, earlier)))
-        for name, _ in GROUPS:
-            rows = []
-            for item in (i for i in placement.items if _group(i.finding) == name):
-                row = f"- **{_title(item.finding)}** · {_where(item.finding, scope)}"
-                if item.key in earlier:
-                    row += (f" · [earlier comment](https://github.com/{scope.repo}/pull/{scope.pr}"
-                            f"#discussion_r{earlier[item.key]})")
-                # The earlier comment may describe another defect on that line, so keep the detail.
-                if not (attached and item.key in inline_keys):
-                    detail = _detail(item.finding)
-                    row += "\n  " + " ".join(detail[:1] if name == "Notes" else detail)
-                rows.append(row)
-            if rows:
-                lines.append(f"### {name}\n" + "\n".join(rows))
-        if placement.withheld:
-            lines.append(f"{_count(len(placement.withheld), 'reported finding')} withheld: "
-                         "the quoted code is not in this diff.")
-        if not history.known:
-            lines.append("Earlier line comments could not be read, so every finding is listed here instead.")
-        lines.append(f"<sub>Advisory from {scope.model} ({scope.inputs} tokens in, {scope.outputs} out). "
-                     "It cannot approve or merge; human review rules still apply.</sub>")
-        return "\n\n".join(lines) + "\n"
-
+    """Expose only new actionable findings. Keep revision metadata in the envelope."""
+    comments, loose, fallback = [], [], []
+    for item in placement.items:
+        f = item.finding
+        if f.severity == "info" or item.key in history.keys:
+            continue
+        line = f":{f.line}" if f.line else ""
+        if f.line and f.side == "LEFT":
+            line += " (removed)"
+        text = f"**{_title(f)}** · {code(f.file + line)}\n\n" + "\n\n".join(_detail(f))
+        fallback.append(text)
+        if not f.line or not history.known or len(comments) >= MAX_INLINE:
+            loose.append(text)
+            continue
+        comments.append({"id": item.key, "path": f.file, "line": f.line,
+                         "side": f.side, "body": line_comment(item)})
     return {"v": 1, "pr": scope.pr, "head": scope.head, "base": scope.base,
-            "body": body(True), "fallback": body(False),
-            "comments": [{"id": i.key, "path": i.finding.file, "line": i.finding.line,
-                          "side": i.finding.side, "body": line_comment(i)} for i in inline]}
+            "body": "\n\n".join(loose), "fallback": "\n\n".join(fallback), "comments": comments}

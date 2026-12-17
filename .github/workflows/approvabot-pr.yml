@@ -106,6 +106,7 @@ jobs:
           PUBLISH_TOKEN: ${{ github.token }}
         run: |
           import base64
+          import hashlib
           import http.client
           import json
           import os
@@ -134,7 +135,7 @@ jobs:
               require(set(review) == {"v", "pr", "head", "base", "body", "fallback", "comments"})
               require([review["v"], str(review["pr"]), review["head"], review["base"]] == [1, pr, head, base])
               for text in (review["body"], review["fallback"]):
-                  require(type(text) is str and len(text.encode()) <= 16000 and head in text and "<!--" not in text)
+                  require(type(text) is str and len(text.encode()) <= 16000 and "<!--" not in text)
               comments = review["comments"]
               require(type(comments) is list and len(comments) <= 10)
               for item in comments:
@@ -183,7 +184,10 @@ jobs:
               repo = api("")
               require(repo["default_branch"] == "main" and str(repo["id"]) == e["GITHUB_REPOSITORY_ID"])
               report = load(e["REPORT"], pr, head, base)
-              marker = f"<!-- approvabot:{pr}:{base}:{head} -->"
+              if not report["body"] and not report["comments"]:
+                  return "No new findings"
+              receipt = hashlib.sha256(f"{pr}:{base}:{head}".encode()).hexdigest()
+              marker = f"<!-- approvabot:{receipt} -->"
               path = f"/pulls/{pr}"
 
               def recorded():
@@ -214,7 +218,7 @@ jobs:
                   posted = api(path + "/reviews", dict(data, comments=comments) if comments else data)
               except Unattachable:
                   # One bad line rejects the whole review. Confirm that, then post the text version once.
-                  require(not recorded())
+                  require(report["fallback"] and not recorded())
                   current()
                   posted = api(path + "/reviews", dict(data, body=marker + "\n" + report["fallback"]))
               except (OSError, http.client.HTTPException):
