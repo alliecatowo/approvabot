@@ -6,7 +6,16 @@ A clean-room, fail-closed, read-only GitHub Actions reusable reviewer gate (`wor
 
 The [local ApprovaBot workflow](.github/workflows/approvabot-pr.yml) runs after the offline policy tests pass on an owner-authored, non-draft pull request from this repository. The owner must also have triggered the test run. Forks and external contributions are excluded.
 
-For eligible changes, ApprovaBot sends the bounded public diff to Anthropic using workload identity federation. A separate job posts a review comment tied to the exact head and base commits. This publisher cannot approve or merge, even if GitHub Actions approvals are enabled later.
+For eligible changes, ApprovaBot makes one bounded Anthropic call using workload identity federation. It sends the public diff and, when they fit, nearby unchanged lines from the merge base. A separate job posts one review tied to the exact head and base commits. This publisher cannot approve or merge, even if GitHub Actions approvals are enabled later.
+
+The review starts with a verdict, the reviewed head and what was checked, then lists findings as **Blocking**, **Should fix** or **Notes**. Blocking and Should fix findings whose quoted code matches a changed line become line comments. Everything else stays in the overview, and findings whose quote cannot be found are withheld and counted. See [example reviews](docs/review-examples.md) and the [evaluation cases](evaluation/cases.py).
+
+Run the local checks with Python 3.9 or later:
+
+```bash
+python3 -m unittest discover -s .github/approvabot
+python3 -m unittest discover -s evaluation
+```
 
 Calling the reusable gate from another repository does not enable this local workflow or change the consumer’s approval settings.
 

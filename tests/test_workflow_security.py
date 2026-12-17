@@ -174,6 +174,34 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                                 f"{wf.name} non-comment job {job_name!r} grants forbidden {scope}: {level}",
                             )
 
+    def test_approvabot_workflows_keep_review_and_publish_privileges_apart(self) -> None:
+        workflows = REPO_ROOT / ".github" / "workflows"
+        local = _load_yaml(workflows / "approvabot-pr.yml")
+        self.assertEqual(local["permissions"], {})
+        self.assertEqual(set(local["jobs"]), {"report", "publish"})
+        report, publish = local["jobs"]["report"], local["jobs"]["publish"]
+        self.assertEqual(
+            report["permissions"], {"contents": "read", "pull-requests": "read", "id-token": "write"}
+        )
+        self.assertEqual(publish["permissions"], {"contents": "read", "pull-requests": "write"})
+        # The job that can write runs only the reviewed inline script, with no checkout.
+        self.assertEqual([step.get("uses") for step in publish["steps"]], [None])
+        self.assertNotIn("${{", publish["steps"][0]["run"])
+        compile(publish["steps"][0]["run"], "<publisher>", "exec")
+        for step in report["steps"]:
+            if "uses" in step:
+                self.assertRegex(step["uses"], SHA_PINNED_RE)
+                self.assertIs(step["with"]["persist-credentials"], False)
+        pins = [step["with"]["ref"] for step in report["steps"] if "with" in step]
+        self.assertEqual(pins[0], "${{ github.workflow_sha }}")
+        self.assertRegex(pins[1], r"^[0-9a-f]{40}$")
+
+        advisory = _load_yaml(workflows / "approvabot-advisory.yml")
+        self.assertEqual(advisory["permissions"], {})
+        for job in advisory["jobs"].values():
+            self.assertRegex(job["uses"], CALLER_PIN_RE)
+            self.assertNotIn("write", job["permissions"].values())
+
     def test_all_uses_pinned_and_checkout_hardened(self) -> None:
         for wf in ALL_WORKFLOW_FILES:
             data = _load_yaml(wf)
