@@ -18,7 +18,7 @@ A clean-room, fail-closed, read-only GitHub Actions reusable reviewer gate (`wor
 ## Multi-Provider Scope & Current Limitations
 
 - **Supported built-in live provider (`anthropic` only):** Today, `provider: anthropic` (direct Anthropic Messages API via `ANTHROPIC_API_KEY` and an explicit pinned `model` ID; no `-latest` aliases or implicit defaults) is the **only** built-in live enforcement-capable provider in this reusable workflow.
-- **Disabled / offline providers:** `provider: none` (default) makes zero network calls and fails closed (`PROVIDER_DISABLED`). `provider: mock` is for offline testing only and can never greenlight enforcement or emit `gate_passed: true`.
+- **Disabled / offline providers:** `provider: none` (default) skips provider calls and diff retrieval. An eligible pull request still gets a live GitHub metadata check before the disabled decision (`PROVIDER_DISABLED`). `provider: mock` is for offline testing only and can never greenlight enforcement or emit `gate_passed: true`.
 - **Other providers not yet wired into this workflow:** OpenAI/Codex, Google Gemini/Vertex, and consumer subscription/OAuth tokens are **not** built into this reusable workflow. The Python `ProviderRegistry` (`ReviewProvider` / `ReviewRequest` / `ProviderCapabilities`) provides a provider-neutral extension seam for future verified adapters; adding another provider requires a reviewed adapter, explicit credential wiring, and a fresh engine + workflow pin. Never pass Claude, ChatGPT, or Gemini consumer subscription tokens to HTTP API adapters.
 - **Diff-only, bounded, same-repo scope:** Reviews inspect the immutable compare diff only (no caller checkout or repository tools), fail closed on forks, binary files, omitted/truncated patches, `max_files > 200`, or `max_diff_bytes > 500000`, and trigger on `pull_request` only (no `merge_group` support).
 - See [docs/research.md](docs/research.md) for the broader reviewer comparison, credential boundaries, and rollout tests.
@@ -104,11 +104,13 @@ Outputs: `comment_action` (`created`, `updated`, `unchanged`, `skipped`), `comme
 
 ---
 
-## Installation, Private Hosting & Caller Examples
+## Installation & Caller Examples
 
-### Private Repository Access Requirements
+### Repository access
 
-When hosting `alliecatowo/claude-review-gate` in a **private** repository:
+Public callers require a public host for the reusable workflow and its pinned engine. Confirm that the caller's Actions policy permits both. See the [public distribution checklist](docs/public-distribution.md) before preparing public access. [GitHub workflow access rules](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#access-to-reusable-workflows)
+
+When the reviewer is hosted privately:
 
 - GitHub private Actions sharing only permits eligible private consumer repositories under the allowed owner/organization policy. Confirm target repository visibility, ownership, and existing repository Actions settings before proposing installation.
 - Enabling repository-wide or org-wide private sharing can grant access to multiple repositories and can expose workflow run logs to outside collaborators of permitted consumer repositories.
@@ -128,7 +130,7 @@ Pin callers strictly to an **immutable 40-character commit SHA** of `alliecatowo
 ### Verify One Consumer Before Enforcement
 
 1. Confirm that the examples pin the same reviewed workflow commit as [`.github/workflows/consumer-smoke.yml`](.github/workflows/consumer-smoke.yml). The engine SHA inside those workflows is a separate ancestor pin. Protect the caller file, its pinned SHA, and repository workflow policy with independent review.
-2. Start with the report-only caller and a synthetic same-repository PR. Apply the opt-in label and verify `claude-review-advisory / report` exits `0` with `verdict=FAIL`, `reason_code=PROVIDER_DISABLED`, `gate_passed=false`, and exact `expected_head_sha` + `expected_base_sha`. Push a new commit and verify the reported head SHA updates. Also note that invalid config (e.g., `provider: anthropic` with `model: ""`) exits `1` in `preflight` (failing the overall reusable workflow run) even though `report` exits `0` with `MODEL_REQUIRED`.
+2. Follow the [provider-disabled consumer pilot](docs/consumer-pilot.md) to verify label opt-in and both event SHAs across two distinct heads. An invalid configuration such as an empty model with `provider: anthropic` fails the reusable workflow at preflight even though the report decision exits zero with `MODEL_REQUIRED`.
 3. For a separately authorized Claude trial, set `provider: anthropic`, specify an exact pinned Claude model ID (never `-latest`), and pass only `ANTHROPIC_API_KEY`. The adapter accepts only a completed assistant message with `stop_reason: end_turn`, matching response `model`, and non-empty text blocks. Test clean, blocking, stale-head/base, and missing-credential cases against synthetic changes. If authorized to test comments, verify reruns update the same `github-actions[bot]` leading-marker comment without duplicates and never touch other bots or quoted markers.
 4. Before enabling enforcement, verify that `claude-review / gate` fails closed on disabled provider, missing credentials, blocking findings, or incomplete evidence, that a clean review passes only with explicit eligibility, approval, zero blockers, matching head+base SHAs, and configured model, and that a failing repository CI check or missing fresh human approval still blocks merge.
 

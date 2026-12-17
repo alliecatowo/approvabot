@@ -1,0 +1,72 @@
+name: Disabled review pilot
+
+on:
+  pull_request:
+    types: [opened, labeled, synchronize]
+
+concurrency:
+  group: disabled-pilot-caller-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  advisory:
+    name: Disabled advisory
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft }}
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@0ba96ddeb96497b0173a4826b8aea5e8b2fac3e9
+    permissions:
+      contents: read # Matches the reusable workflow permission ceiling.
+      pull-requests: read # Read live PR metadata.
+    with:
+      mode: report-only
+      opt_in_mode: label
+      opt_in_label: claude-review
+      provider: none
+
+  verify:
+    name: Verify disabled advisory
+    needs: advisory
+    if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify advisory outputs against the pull request event
+        shell: bash
+        env:
+          RESULT: ${{ needs.advisory.result }}
+          VERDICT: ${{ needs.advisory.outputs.verdict }}
+          REASON: ${{ needs.advisory.outputs.reason_code }}
+          MODE: ${{ needs.advisory.outputs.enforcement_mode }}
+          GATE_PASSED: ${{ needs.advisory.outputs.gate_passed }}
+          EXPECTED_HEAD: ${{ needs.advisory.outputs.expected_head_sha }}
+          EXPECTED_BASE: ${{ needs.advisory.outputs.expected_base_sha }}
+          REVIEWED_HEAD: ${{ needs.advisory.outputs.reviewed_head_sha }}
+          REVIEWED_BASE: ${{ needs.advisory.outputs.reviewed_base_sha }}
+          OPTED_IN: ${{ contains(github.event.pull_request.labels.*.name, 'claude-review') }}
+          NATIVE_HEAD: ${{ github.event.pull_request.head.sha }}
+          NATIVE_BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          expected_reason=OPT_IN_MISSING
+          if [[ "$OPTED_IN" == true ]]; then
+            expected_reason=PROVIDER_DISABLED
+          fi
+
+          test "$RESULT" = success
+          test "$VERDICT" = FAIL
+          test "$REASON" = "$expected_reason"
+          test "$MODE" = report-only
+          test "$GATE_PASSED" = false
+          [[ "$NATIVE_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$NATIVE_BASE" =~ ^[0-9a-f]{40}$ ]]
+          test "$NATIVE_HEAD" != "$NATIVE_BASE"
+          test "$EXPECTED_HEAD" = "$NATIVE_HEAD"
+          test "$EXPECTED_BASE" = "$NATIVE_BASE"
+          test -z "$REVIEWED_HEAD"
+          test -z "$REVIEWED_BASE"
+
+          printf 'Event: %s\n\nHead: %s\n\nBase: %s\n\nResult: %s / %s / gate_passed=%s\n' \
+            "$EVENT_ACTION" "$NATIVE_HEAD" "$NATIVE_BASE" "$VERDICT" "$REASON" "$GATE_PASSED" \
+            >> "$GITHUB_STEP_SUMMARY"
