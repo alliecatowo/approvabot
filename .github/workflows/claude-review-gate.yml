@@ -65,6 +65,12 @@ on:
       expected_head_sha:
         description: "40-character PR head SHA evaluated by preflight"
         value: ${{ jobs.gate.outputs.expected_head_sha }}
+      reviewed_base_sha:
+        description: "40-character base SHA verified by the reviewer"
+        value: ${{ jobs.gate.outputs.reviewed_base_sha }}
+      expected_base_sha:
+        description: "40-character PR base SHA evaluated by preflight"
+        value: ${{ jobs.gate.outputs.expected_base_sha }}
       enforcement_mode:
         description: "Configured enforcement mode (report-only or enforce)"
         value: ${{ jobs.gate.outputs.enforcement_mode }}
@@ -88,16 +94,17 @@ jobs:
       eligible: ${{ steps.eval.outputs.eligible }}
       reason_code: ${{ steps.eval.outputs.reason_code }}
       head_sha: ${{ steps.eval.outputs.head_sha }}
+      base_sha: ${{ steps.eval.outputs.base_sha }}
       pr_number: ${{ steps.eval.outputs.pr_number }}
       repository: ${{ steps.eval.outputs.repository }}
     steps:
       - name: Evaluate preflight trust, config, and opt-in policy
         id: eval
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@2b5189fbf988438564d508ca08a25f79c3138463
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@721f0a11af1e8e8923428980f1daa5fc662540e9
         with:
           command: "preflight"
-          expected_engine_sha: "2b5189fbf988438564d508ca08a25f79c3138463"
-          expected_engine_digest: "f8bd6f9ad21cc910e2aab327168383f2dddbe19be9a1ec8520458cdffef4951b"
+          expected_engine_sha: "721f0a11af1e8e8923428980f1daa5fc662540e9"
+          expected_engine_digest: "a059eeb45b14fe8b15007843c03ba09b2c0096f63311ca56126f70b0698863f2"
         env:
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
           CLAUDE_GATE_OPT_IN_MODE: ${{ inputs.opt_in_mode }}
@@ -122,6 +129,7 @@ jobs:
       verdict: ${{ steps.run.outputs.verdict }}
       reason_code: ${{ steps.run.outputs.reason_code }}
       reviewed_head_sha: ${{ steps.run.outputs.reviewed_head_sha }}
+      reviewed_base_sha: ${{ steps.run.outputs.reviewed_base_sha }}
       exact_head_verified: ${{ steps.run.outputs.exact_head_verified }}
       blocking_count: ${{ steps.run.outputs.blocking_count }}
       provider: ${{ steps.run.outputs.provider }}
@@ -130,11 +138,11 @@ jobs:
     steps:
       - name: Run read-only defensive review against immutable diff
         id: run
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@2b5189fbf988438564d508ca08a25f79c3138463
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@721f0a11af1e8e8923428980f1daa5fc662540e9
         with:
           command: "review"
-          expected_engine_sha: "2b5189fbf988438564d508ca08a25f79c3138463"
-          expected_engine_digest: "f8bd6f9ad21cc910e2aab327168383f2dddbe19be9a1ec8520458cdffef4951b"
+          expected_engine_sha: "721f0a11af1e8e8923428980f1daa5fc662540e9"
+          expected_engine_digest: "a059eeb45b14fe8b15007843c03ba09b2c0096f63311ca56126f70b0698863f2"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -162,17 +170,19 @@ jobs:
       reason_code: ${{ steps.decide.outputs.reason_code }}
       reviewed_head_sha: ${{ steps.decide.outputs.reviewed_head_sha }}
       expected_head_sha: ${{ steps.decide.outputs.expected_head_sha }}
+      reviewed_base_sha: ${{ steps.decide.outputs.reviewed_base_sha }}
+      expected_base_sha: ${{ steps.decide.outputs.expected_base_sha }}
       enforcement_mode: ${{ steps.decide.outputs.enforcement_mode }}
       gate_passed: ${{ steps.decide.outputs.gate_passed }}
       comment_payload_b64: ${{ steps.decide.outputs.comment_payload_b64 }}
     steps:
       - name: Evaluate fail-closed exact-head gate decision
         id: decide
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@2b5189fbf988438564d508ca08a25f79c3138463
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@721f0a11af1e8e8923428980f1daa5fc662540e9
         with:
           command: "gate"
-          expected_engine_sha: "2b5189fbf988438564d508ca08a25f79c3138463"
-          expected_engine_digest: "f8bd6f9ad21cc910e2aab327168383f2dddbe19be9a1ec8520458cdffef4951b"
+          expected_engine_sha: "721f0a11af1e8e8923428980f1daa5fc662540e9"
+          expected_engine_digest: "a059eeb45b14fe8b15007843c03ba09b2c0096f63311ca56126f70b0698863f2"
         env:
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
           CLAUDE_GATE_PROVIDER: ${{ inputs.provider }}
@@ -183,10 +193,12 @@ jobs:
           PREFLIGHT_ELIGIBLE: ${{ needs.preflight.outputs.eligible }}
           PREFLIGHT_REASON_CODE: ${{ needs.preflight.outputs.reason_code }}
           EXPECTED_HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+          EXPECTED_BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
           REVIEW_RESULT: ${{ needs.review.result }}
           REVIEW_VERDICT: ${{ needs.review.outputs.verdict }}
           REVIEW_REASON_CODE: ${{ needs.review.outputs.reason_code }}
           REVIEWED_HEAD_SHA: ${{ needs.review.outputs.reviewed_head_sha }}
+          REVIEWED_BASE_SHA: ${{ needs.review.outputs.reviewed_base_sha }}
           EXACT_HEAD_VERIFIED: ${{ needs.review.outputs.exact_head_verified }}
           BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
           REVIEW_PROVIDER: ${{ needs.review.outputs.provider }}
