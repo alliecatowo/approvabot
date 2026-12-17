@@ -70,9 +70,9 @@ class FederationDenied(Exception):
     """A status-only WIF denial from the configured token endpoint."""
 
 
-def call(host, method, path, headers, body=None, limit=65536):
+def call(host, method, path, headers, body=None, limit=65536, timeout=30):
     """Direct TLS requests only. No proxies, redirects, retries or response diagnostics."""
-    conn = http.client.HTTPSConnection(host, timeout=30)
+    conn = http.client.HTTPSConnection(host, timeout=timeout)
     try:
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
@@ -175,6 +175,7 @@ def base_reader(e, commit):
 
 def snapshot(client, e, number, head, base):
     from claude_review_gate.policy import context_from_github_event
+    from related import opted_in
 
     data = client.get_pull_request(REPO, number)
     require(data["number"] == number and data["state"] == "open" and data["merged"] is False)
@@ -188,10 +189,9 @@ def snapshot(client, e, number, head, base):
     for field in ("changed_files", "additions", "deletions"):
         require(type(data[field]) is int and data[field] >= 0)
     require(0 < data["changed_files"] <= MAX_FILES)
-    # Minimize data sent to the reviewer. Ignore title, body, labels and comments.
-    return context_from_github_event(
-        "workflow_run", REPO, {"pull_request": dict(data, title="", body="")}
-    )
+    # Only the opt-in line is consumed. No PR title or body goes to the model.
+    context = context_from_github_event("workflow_run", REPO, {"pull_request": dict(data, title="", body="")})
+    return context, opted_in(data.get("body"), number)
 
 
 def history(e):
@@ -251,6 +251,7 @@ def review(e, stage=lambda label: None):
     from claude_review_gate.verdict import parse_and_validate_verdict
     from context import TAG, excerpt
     from present import Scope, place, render
+    from related import CONTRACT as RELATED_CONTRACT, TAG as RELATED_TAG, cited, prompt_section, resolve
 
     stage("revision and review history")
     number, head, base = target(e)
@@ -258,7 +259,7 @@ def review(e, stage=lambda label: None):
     if earlier is None:
         return None
     client = github(e, number, head, base)
-    ctx = snapshot(client, e, number, head, base)
+    ctx, opted_in = snapshot(client, e, number, head, base)
     stage("diff coverage and size")
     diff, _, _ = client.get_compare_diff(
         REPO, base, head, max_files=MAX_FILES, max_diff_bytes=MAX_PATCH_BYTES,
@@ -269,14 +270,17 @@ def review(e, stage=lambda label: None):
     # A file name with control characters could forge a prompt section.
     require(not any(re.search(r"[\x00-\x1f\x7f]", f.filename + f.previous_filename) for f in diff.files))
     # The replacement has no underscore, so nested tags cannot recombine into a real one.
-    prompt = re.sub(TAG, "neutralized-tag", build_user_prompt(ctx, diff), flags=re.IGNORECASE)
+    prompt = re.sub(f"{TAG}|{RELATED_TAG}", "neutralized-tag", build_user_prompt(ctx, diff), flags=re.IGNORECASE)
 
     def public(text):
         return redact_secrets(text) == text and "PRIVATE KEY-----" not in text
 
-    def request(content):
+    def request(content, use_related=False):
+        system = build_system_prompt() + CONTRACT + guidance()
+        if use_related:
+            system += RELATED_CONTRACT
         payload = {"model": MODEL, "max_tokens": OUTPUT_LIMIT, "service_tier": "standard_only",
-                   "thinking": {"type": "between_tools"}, "system": build_system_prompt() + CONTRACT + guidance(),
+                   "thinking": {"type": "between_tools"}, "system": system,
                    "messages": [{"role": "user", "content": content}]}
         return json.dumps(payload, separators=(",", ":")).encode()
 
@@ -284,15 +288,23 @@ def review(e, stage=lambda label: None):
     require(public(prompt))
     body, context_files = request(prompt), 0
     require(len(body) <= MAX_REQUEST_BYTES)
+    refs = resolve(call, REPO, opted_in) if opted_in else {}
+    related = prompt_section(refs)
+    if related:
+        fuller = request(prompt + related, use_related=True)
+        if public(related) and len(fuller) <= MAX_REQUEST_BYTES:
+            body, prompt = fuller, prompt + related
+        else:
+            refs = {}
     if re.fullmatch(r"[0-9a-f]{40}", client.merge_base):
         extra, count = excerpt(diff, base_reader(e, client.merge_base), MAX_REQUEST_BYTES - len(body))
-        fuller = request(prompt + extra)
+        fuller = request(prompt + extra, use_related=bool(refs))
         if count and public(extra) and len(fuller) <= MAX_REQUEST_BYTES:
             body, context_files = fuller, count
     stage("identity exchange")
     token = exchange(e)
     stage("revision freshness")
-    require(snapshot(client, e, number, head, base) == ctx)
+    require(snapshot(client, e, number, head, base) == (ctx, opted_in))
     stage("provider response")
     reply = call("api.anthropic.com", "POST", "/v1/messages",
                  {"Authorization": "Bearer " + token, "anthropic-version": "2026-10-21",
@@ -316,13 +328,25 @@ def review(e, stage=lambda label: None):
     require(result.reason_code in ("APPROVED", "BLOCKING_FINDINGS", "CHANGES_REQUESTED"))
     n, m = reply["usage"]["input_tokens"], reply["usage"]["output_tokens"]
     require(type(n) is int and type(m) is int and 0 < n <= 32000 and 0 < m <= OUTPUT_LIMIT)
-    offers = {(f["file"].strip(), f["line"], f.get("side", "RIGHT").strip().upper(), f["title"].strip()):
-              f["suggestion"] for f in obj["findings"] if "suggestion" in f}
+    offers, links = {}, {}
+    for finding in obj["findings"]:
+        if not isinstance(finding, dict):
+            continue
+        ref = cited(finding.get("related"), refs)
+        if "suggestion" not in finding and ref is None:
+            continue
+        key = (finding["file"].strip(), finding["line"], finding.get("side", "RIGHT").strip().upper(),
+               finding["title"].strip())
+        if "suggestion" in finding:
+            offers[key] = finding["suggestion"]
+        evidence = (finding.get("evidence"), finding.get("description"), finding.get("recommendation"))
+        if ref is not None and all(isinstance(text, str) for text in evidence):
+            links[key + tuple(text.strip() for text in evidence)] = ref
     stage("finding verification")
-    placement = place(result.findings, diff, offers)
+    placement = place(result.findings, diff, offers, links)
     scope = Scope(REPO, number, head, base, CI_NAME, e["CI_RUN_ID"], MODEL, n, m, context_files)
     stage("revision freshness")
-    require(snapshot(client, e, number, head, base) == ctx)
+    require(snapshot(client, e, number, head, base) == (ctx, opted_in))
     stage("review rendering")
     # Preserve the original paths: the engine normalizes filename edge whitespace.
     paths = {item["filename"]: item.get("previous_filename") for item in client.compare_files

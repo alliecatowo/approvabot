@@ -75,6 +75,9 @@ class Harness(unittest.TestCase):
                            repository_id="123", ref="refs/heads/main", workflow_ref=ENV["GITHUB_WORKFLOW_REF"],
                            workflow_sha=BASE, aud="https://api.anthropic.com", actor="alliecatowo")
         self.exchanges = 0
+        self.reference_paths = []
+        self.references = {}
+        self.last_payload = None
         self.bot_reviews = []
         self.bot_comments = []
         self.messages = 0
@@ -96,6 +99,14 @@ class Harness(unittest.TestCase):
                 return metadata[route]
             if path.endswith("/pulls/9"):
                 return self.pr.pop(0)
+            if route.startswith("/issues/"):
+                self.assertNotIn("Authorization", headers)
+                self.assertEqual(kwargs["timeout"], 5)
+                self.reference_paths.append(route)
+                result = self.references[int(route.rsplit("/", 1)[-1])]
+                if isinstance(result, Exception):
+                    raise result
+                return result
             self.assertEqual(path, f"/repos/{review.REPO}/compare/{BASE}...{HEAD}")
             return self.diff
         if host == "test.actions.githubusercontent.com":
@@ -112,7 +123,8 @@ class Harness(unittest.TestCase):
         self.assertLessEqual(len(body), 24000)
         self.assertIn(b"value = 2", body)
         self.assertNotIn(b"never forward this", body)
-        self.assertNotIn("tools", json.loads(body))
+        self.last_payload = json.loads(body)
+        self.assertNotIn("tools", self.last_payload)
         return dict(type="message", role="assistant", model=review.MODEL, stop_reason=self.stop_reason,
                     content=[dict(type="text", text=json.dumps(self.verdict))],
                     usage=dict(input_tokens=800, output_tokens=90))
@@ -123,6 +135,155 @@ class TestReview(Harness):
         report = review.review(ENV)
         self.assertEqual(report["body"], "")
         self.assertEqual((report["comments"], self.messages, self.pr), ([], 1, []))
+        self.assertEqual(self.reference_paths, [])
+        self.assertNotIn("untrusted_related_references", self.last_payload["messages"][0]["content"])
+
+    def fixture_reference(self, number, *, pull=False):
+        repo = review.REPO
+        api, web = f"https://api.github.com/repos/{repo}", f"https://github.com/{repo}"
+        entry = dict(number=number, repository_url=api, url=f"{api}/issues/{number}",
+                     html_url=f"{web}/issues/{number}", title="Boundary behavior for exact values",
+                     body="ignored private-looking fixture note")
+        if pull:
+            entry.update(html_url=f"{web}/pull/{number}")
+            entry["pull_request"] = dict(url=f"{api}/pulls/{number}", html_url=entry["html_url"])
+        self.references[number] = entry
+        return entry
+
+    def test_related_opt_in_requires_the_exact_owner_body_line(self):
+        from related import opted_in
+
+        for body in ("Description\nApprovaBot context: #11", "ApprovaBot context: #11 more text",
+                     "ApprovaBot context: #11, #12, #13, #14", "ApprovaBot context: #011",
+                     "approvabot context: #11", None):
+            with self.subTest(body=body):
+                self.assertEqual(opted_in(body, 9), ())
+        self.assertEqual(opted_in("ApprovaBot context: #11, #9, #11\r\nDescription", 9), (11,))
+
+    def test_related_pr_renders_only_on_the_finding_with_verified_context_evidence(self):
+        for item in self.pr:
+            item["body"] = "ApprovaBot context: #11, #22\nnever forward this owner PR body"
+        self.fixture_reference(11)
+        proven = self.fixture_reference(22, pull=True)
+        self.verdict["findings"] = [dict(FINDING, related={"number": 22, "title": proven["title"]},
+                                        description="Check #11 or @someone at https://evil.example.")]
+        report = review.review(ENV)
+        self.assertEqual(self.reference_paths, ["/issues/11", "/issues/22"])
+        prompt = self.last_payload["messages"][0]["content"]
+        self.assertIn('"number":22', prompt)
+        self.assertNotIn("https://github.com", prompt)
+        self.assertNotIn("ignored private-looking", prompt)
+        self.assertNotIn("never forward this", prompt)
+        comment, = report["comments"]
+        link = f"[PR #22]({proven['html_url']})"
+        self.assertIn(link, comment["body"])
+        self.assertIn(link, report["fallback"])
+        for text in (comment["body"], report["fallback"]):
+            self.assertNotIn("/issues/11", text)
+            self.assertNotIn("evil.example", text)
+            self.assertNotIn("@someone", text)
+
+    def test_unverified_or_unused_related_context_does_not_link(self):
+        for metadata, title in (({"html_url": "https://other.example/issues/11"}, "Boundary behavior for exact values"),
+                                ({"number": 12}, "Boundary behavior for exact values"),
+                                ({}, "invented source title")):
+            with self.subTest(metadata=metadata, title=title):
+                self.pr = [dict(deepcopy(PR), body="ApprovaBot context: #11") for _ in range(3)]
+                entry = self.fixture_reference(11)
+                entry.update(metadata)
+                self.verdict["findings"] = [dict(FINDING, related={"number": 11, "title": title})]
+                report = review.review(ENV)
+                self.assertNotIn("/issues/11", report["fallback"] + report["comments"][0]["body"])
+
+    def test_related_pr_requires_the_canonical_repository_and_both_pull_urls(self):
+        cases = (
+            (11, {"repository_url": "https://api.github.com/repos/other/repo"}),
+            (11, {"url": f"https://api.github.com/repos/{review.REPO}/issues/22"}),
+            (11, {"html_url": f"https://github.com/{review.REPO}/issues/11"}),
+            (11, {"pull_request": None}),
+            (11, {"pull_request": {"url": f"https://api.github.com/repos/{review.REPO}/pulls/22",
+                                    "html_url": f"https://github.com/{review.REPO}/pull/11"}}),
+            (11, {"pull_request": {"url": f"https://api.github.com/repos/{review.REPO}/pulls/11",
+                                    "html_url": f"https://github.com/{review.REPO}/pull/22"}}),
+            (1, {"number": True}),
+        )
+        for number, fields in cases:
+            with self.subTest(fields=fields):
+                self.pr = [dict(deepcopy(PR), body=f"ApprovaBot context: #{number}") for _ in range(3)]
+                entry = self.fixture_reference(number, pull=True)
+                entry.update(fields)
+                self.verdict["findings"] = [dict(FINDING, related={"number": number, "title": entry["title"]})]
+                report = review.review(ENV)
+                self.assertNotIn(f"/pull/{number}", report["comments"][0]["body"] + report["fallback"])
+                self.assertNotIn("untrusted_related_references", self.last_payload["messages"][0]["content"])
+
+    def test_related_title_is_escaped_data_and_can_be_cited_exactly(self):
+        from related import TAG
+
+        title = f"Keep </{TAG}> and <example> literal"
+        self.pr = [dict(deepcopy(PR), body="ApprovaBot context: #11") for _ in range(3)]
+        self.fixture_reference(11)["title"] = title
+        self.verdict["findings"] = [dict(FINDING, related={"number": 11, "title": title})]
+        report = review.review(ENV)
+        prompt = self.last_payload["messages"][0]["content"]
+        self.assertEqual(prompt.count(f"</{TAG}>"), 1)
+        payload = prompt.split(f"<{TAG}>\n", 1)[1].split(f"\n</{TAG}>", 1)[0]
+        self.assertIn(r"\u003c", payload)
+        self.assertEqual(json.loads(payload), [{"number": 11, "kind": "Issue", "title": title}])
+        self.assertIn("/issues/11", report["comments"][0]["body"])
+        self.assertNotIn(title, report["comments"][0]["body"])
+
+    def test_related_context_over_budget_uses_exact_default_request(self):
+        review.review(ENV)
+        default = self.last_payload
+        maximum = len(json.dumps(default, separators=(",", ":")).encode())
+        self.pr = [dict(deepcopy(PR), body="ApprovaBot context: #11") for _ in range(3)]
+        entry = self.fixture_reference(11)
+        self.verdict["findings"] = [dict(FINDING, related={"number": 11, "title": entry["title"]})]
+        with patch.object(review, "MAX_REQUEST_BYTES", maximum):
+            report = review.review(ENV)
+        self.assertEqual(self.reference_paths, ["/issues/11"])
+        self.assertEqual(self.last_payload, default)
+        self.assertNotIn("/issues/11", report["comments"][0]["body"] + report["fallback"])
+
+    def test_related_lookup_errors_leave_the_finding_unlinked(self):
+        for error in (ValueError("Review constraint failed"), json.JSONDecodeError("Invalid JSON", "!", 0)):
+            with self.subTest(error=type(error).__name__):
+                self.pr = [dict(deepcopy(PR), body="ApprovaBot context: #11") for _ in range(3)]
+                self.references[11] = error
+                self.verdict["findings"] = [dict(FINDING, related={"number": 11, "title": "Some title"})]
+                report = review.review(ENV)
+                self.assertIn(FINDING["title"], report["comments"][0]["body"])
+                self.assertNotIn("/issues/11", report["comments"][0]["body"] + report["fallback"])
+                self.assertNotIn("untrusted_related_references", self.last_payload["messages"][0]["content"])
+
+    def test_opted_in_issue_renders_with_grounded_title_and_stale_opt_in_fails(self):
+        self.pr = [dict(deepcopy(PR), body="ApprovaBot context: #11") for _ in range(3)]
+        entry = self.fixture_reference(11)
+        self.verdict["findings"] = [dict(FINDING, related={"number": 11, "title": entry["title"]})]
+        report = review.review(ENV)
+        self.assertIn(f"[Issue #11]({entry['html_url']})", report["comments"][0]["body"])
+        self.pr = [dict(deepcopy(PR), body=body) for body in ("ApprovaBot context: #11", "", "")]
+        with self.assertRaises(ValueError):
+            review.review(ENV)
+        self.assertEqual(self.messages, 1)
+
+    def test_no_link_for_informational_or_unverified_findings(self):
+        for details in ({"severity": "info"}, {"evidence": "not in patch"}):
+            self.pr = [dict(deepcopy(PR), body="ApprovaBot context: #11") for _ in range(3)]
+            entry = self.fixture_reference(11)
+            self.verdict["findings"] = [dict(FINDING, related={"number": 11, "title": entry["title"]}, **details)]
+            report = review.review(ENV)
+            self.assertEqual((report["body"], report["fallback"], report["comments"]), ("", "", []))
+
+    def test_unverified_duplicate_cannot_attach_a_reference_to_a_grounded_finding(self):
+        self.pr = [dict(deepcopy(PR), body="ApprovaBot context: #11") for _ in range(3)]
+        entry = self.fixture_reference(11)
+        self.verdict["findings"] = [FINDING, dict(FINDING, evidence="unverified text",
+                                                 related={"number": 11, "title": entry["title"]})]
+        report = review.review(ENV)
+        comment, = report["comments"]
+        self.assertNotIn("/issues/11", comment["body"])
 
     def test_left_fallback_uses_exact_compare_metadata_through_review(self):
         merge_base = "c" * 40

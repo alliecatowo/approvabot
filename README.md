@@ -10,6 +10,8 @@ For eligible changes, ApprovaBot makes one bounded Anthropic call using workload
 
 New actionable findings appear on the affected lines. Findings that cannot be attached stay in a short review body. Clean runs, informational notes and repeated findings produce no public comment. The review run retains revision checks internally. See [examples](docs/review-examples.md) and the [evaluation cases](evaluation/cases.py).
 
+To offer related evidence, the PR owner can put `ApprovaBot context: #11, #22` on the first line of the PR body. ApprovaBot resolves up to three public issues or PRs in this repository. References that fit the request budget send only their public number, kind, and title to Anthropic. Titles are treated as untrusted text. It can link a verified reference when a new actionable finding cites its exact title. With no opt-in line, the reviewer makes no related-reference lookups.
+
 Run the local checks with Python 3.9 or later:
 
 ```bash
