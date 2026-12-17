@@ -71,11 +71,15 @@ pull_request (same-repo, trusted author, opted-in; concurrency cancels stale run
 | `opt_in_mode` | `string` | `'label'` | `'label'` (requires `opt_in_label`) or `'always-same-repo'` |
 | `opt_in_label` | `string` | `'claude-review'` | Label required when `opt_in_mode == 'label'` |
 | `provider` | `string` | `'none'` | `'none'` (default fail-closed dry run) or `'anthropic'` (`'mock'` and `'none'` can never greenlight enforcement) |
-| `model` | `string` | `''` | Explicit pinned model ID (required when `provider == 'anthropic'`, e.g. `'claude-sonnet-4-5-20250929'`; no implicit default or `-latest` aliases) |
+| `model` | `string` | `''` | Required with `provider: anthropic`. Choose an exact, active model ID from the [Claude API model catalog](https://platform.claude.com/docs/en/models/overview). Empty values and `-latest` aliases fail preflight. |
 | `max_diff_bytes` | `number` | `120000` | Maximum cumulative diff size (`1024..500000`); fails closed if exceeded |
 | `max_files` | `number` | `40` | Maximum changed files (`1..200`, strictly below GitHub's 300-file compare cap) |
 | `allowed_associations` | `string` | `'OWNER,MEMBER,COLLABORATOR'` | Comma-separated subset of `OWNER,MEMBER,COLLABORATOR` |
 | `allow_draft` | `boolean` | `false` | Whether draft PRs are eligible |
+
+#### Authentication
+
+Pass a [workspace-scoped Claude Developer API key](https://platform.claude.com/docs/en/manage-claude/api-keys#select-a-workspace) explicitly as the `ANTHROPIC_API_KEY` secret. The adapter sends the key via `x-api-key`. Organization-scoped keys require an additional workspace header, and federation requires a separate credential exchange. Either option needs adapter support before use here.
 
 #### Outputs
 
