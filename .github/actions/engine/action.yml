@@ -1,0 +1,214 @@
+name: "Claude Review Gate Engine"
+description: "Integrity-verified, isolated runner for pinned alliecatowo/claude-review-gate-action CLI steps"
+
+inputs:
+  command:
+    description: "Engine CLI command: preflight, review, gate, or publish-comment"
+    required: true
+  expected_engine_sha:
+    description: "Expected immutable 40-char lowercase hex commit SHA of alliecatowo/claude-review-gate-action"
+    required: true
+  expected_engine_digest:
+    description: "Expected 64-char lowercase hex SHA-256 manifest digest of src/claude_review_gate"
+    required: true
+
+outputs:
+  eligible:
+    description: "Preflight eligibility ('true' or 'false')"
+    value: ${{ steps.exec.outputs.eligible }}
+  reason_code:
+    description: "Machine-readable reason code"
+    value: ${{ steps.exec.outputs.reason_code }}
+  head_sha:
+    description: "Pull request head SHA from preflight"
+    value: ${{ steps.exec.outputs.head_sha }}
+  base_sha:
+    description: "Pull request base SHA from preflight"
+    value: ${{ steps.exec.outputs.base_sha }}
+  pr_number:
+    description: "Pull request number from preflight"
+    value: ${{ steps.exec.outputs.pr_number }}
+  repository:
+    description: "Pull request repository from preflight"
+    value: ${{ steps.exec.outputs.repository }}
+  enforcement_mode:
+    description: "Enforcement mode ('report-only' or 'enforce')"
+    value: ${{ steps.exec.outputs.enforcement_mode }}
+  config_valid:
+    description: "Whether configuration validated ('true' or 'false')"
+    value: ${{ steps.exec.outputs.config_valid }}
+  verdict:
+    description: "Review or final gate verdict ('PASS' or 'FAIL')"
+    value: ${{ steps.exec.outputs.verdict }}
+  reviewed_head_sha:
+    description: "40-character head SHA verified by review"
+    value: ${{ steps.exec.outputs.reviewed_head_sha }}
+  expected_head_sha:
+    description: "40-character expected head SHA from preflight"
+    value: ${{ steps.exec.outputs.expected_head_sha }}
+  reviewed_base_sha:
+    description: "40-character base SHA verified by review"
+    value: ${{ steps.exec.outputs.reviewed_base_sha }}
+  expected_base_sha:
+    description: "40-character expected base SHA from preflight"
+    value: ${{ steps.exec.outputs.expected_base_sha }}
+  exact_head_verified:
+    description: "Whether exact head SHA verification passed ('true' or 'false')"
+    value: ${{ steps.exec.outputs.exact_head_verified }}
+  blocking_count:
+    description: "Number of blocking findings"
+    value: ${{ steps.exec.outputs.blocking_count }}
+  findings_count:
+    description: "Number of verified findings"
+    value: ${{ steps.exec.outputs.findings_count }}
+  provider:
+    description: "Effective review provider name"
+    value: ${{ steps.exec.outputs.provider }}
+  model:
+    description: "Effective review model identifier"
+    value: ${{ steps.exec.outputs.model }}
+  gate_passed:
+    description: "Boolean string ('true' or 'false') indicating final gate PASS"
+    value: ${{ steps.exec.outputs.gate_passed }}
+  comment_payload_b64:
+    description: "Bounded, sanitized base64 summary payload for optional comment publishing"
+    value: ${{ steps.exec.outputs.comment_payload_b64 }}
+  comment_action:
+    description: "Comment publisher action (created, updated, unchanged, skipped)"
+    value: ${{ steps.exec.outputs.comment_action }}
+  comment_id:
+    description: "Published or matched comment ID"
+    value: ${{ steps.exec.outputs.comment_id }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Verify trusted engine integrity and execute command
+      id: exec
+      shell: bash
+      env:
+        ENGINE_ACTION_PATH: ${{ github.action_path }}
+        ENGINE_ACTION_REPO: ${{ github.action_repository }}
+        ENGINE_ACTION_REF: ${{ github.action_ref }}
+        ENGINE_COMMAND: ${{ inputs.command }}
+        EXPECTED_ENGINE_SHA: ${{ inputs.expected_engine_sha }}
+        EXPECTED_ENGINE_DIGEST: ${{ inputs.expected_engine_digest }}
+      run: |
+        python3 -I - <<'PY'
+        import hashlib
+        import os
+        import re
+        import sys
+        from pathlib import Path
+
+        TRUSTED_REPO = "alliecatowo/claude-review-gate-action"
+        ALLOWED_COMMANDS = {"preflight", "review", "gate", "publish-comment"}
+        IGNORED_DIRS = {"__pycache__"}
+        IGNORED_SUFFIXES = (".pyc", ".pyo")
+        IGNORED_NAMES = {".DS_Store"}
+
+        cmd = os.environ.get("ENGINE_COMMAND", "").strip()
+        if cmd not in ALLOWED_COMMANDS:
+            print(f"[engine] Refused disallowed command: {cmd!r}", file=sys.stderr)
+            sys.exit(1)
+
+        expected_sha = os.environ.get("EXPECTED_ENGINE_SHA", "").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", expected_sha):
+            print(f"[engine] Invalid expected_engine_sha: {expected_sha!r}", file=sys.stderr)
+            sys.exit(1)
+
+        expected_digest = os.environ.get("EXPECTED_ENGINE_DIGEST", "").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+            print(f"[engine] Invalid expected_engine_digest: {expected_digest!r}", file=sys.stderr)
+            sys.exit(1)
+
+        action_repo = os.environ.get("ENGINE_ACTION_REPO", "").strip()
+        if action_repo and action_repo != TRUSTED_REPO:
+            print(
+                f"[engine] Untrusted action repository {action_repo!r}; expected {TRUSTED_REPO!r}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        action_ref = os.environ.get("ENGINE_ACTION_REF", "").strip()
+        if action_ref and action_ref != expected_sha:
+            print(
+                f"[engine] Untrusted action ref {action_ref!r}; expected pinned SHA {expected_sha!r}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        raw_action_path = os.environ.get("ENGINE_ACTION_PATH", "").strip()
+        if not raw_action_path:
+            print("[engine] Missing ENGINE_ACTION_PATH", file=sys.stderr)
+            sys.exit(1)
+
+        resolved_action = Path(raw_action_path).resolve()
+        if len(resolved_action.parents) < 3:
+            print(f"[engine] Unexpected action path layout: {resolved_action}", file=sys.stderr)
+            sys.exit(1)
+        engine_root = resolved_action.parents[2]
+
+        raw_workspace = os.environ.get("GITHUB_WORKSPACE", "").strip()
+        if raw_workspace:
+            workspace = Path(raw_workspace).resolve()
+            if engine_root == workspace or workspace in engine_root.parents:
+                print(
+                    "[engine] Refusing to execute engine from caller GITHUB_WORKSPACE",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
+        src_dir = engine_root / "src"
+        pkg_dir = src_dir / "claude_review_gate"
+        if not pkg_dir.is_dir():
+            print(f"[engine] Missing trusted package directory: {pkg_dir}", file=sys.stderr)
+            sys.exit(1)
+
+        entries: list[tuple[str, Path]] = []
+
+        def walk(current: Path) -> None:
+            for child in sorted(current.iterdir(), key=lambda p: p.name):
+                if child.name in IGNORED_NAMES:
+                    continue
+                if child.is_symlink():
+                    raise ValueError(f"Symlink rejected in trusted engine: {child}")
+                if child.is_dir():
+                    if child.name in IGNORED_DIRS:
+                        continue
+                    walk(child)
+                elif child.is_file():
+                    if child.name.endswith(IGNORED_SUFFIXES):
+                        continue
+                    entries.append((child.relative_to(pkg_dir).as_posix(), child))
+                else:
+                    raise ValueError(f"Non-regular file rejected in trusted engine: {child}")
+
+        walk(pkg_dir)
+        entries.sort(key=lambda pair: pair[0])
+        if not any(rel == "__init__.py" for rel, _ in entries):
+            print("[engine] Trusted package missing __init__.py", file=sys.stderr)
+            sys.exit(1)
+
+        hasher = hashlib.sha256()
+        for rel, path in entries:
+            data = path.read_bytes()
+            hasher.update(rel.encode("utf-8"))
+            hasher.update(b"\x00")
+            hasher.update(str(len(data)).encode("ascii"))
+            hasher.update(b"\x00")
+            hasher.update(data)
+
+        actual_digest = hasher.hexdigest()
+        if actual_digest != expected_digest:
+            print(
+                f"[engine] Integrity digest mismatch: expected {expected_digest}, got {actual_digest}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        sys.path.insert(0, str(src_dir))
+        from claude_review_gate.cli import main  # noqa: E402
+
+        raise SystemExit(main([cmd]))
+        PY
