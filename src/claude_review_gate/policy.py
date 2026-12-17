@@ -452,6 +452,38 @@ def evaluate_preflight(
     )
 
 
+def _review_fail_reason_detail(
+    reason_code: str,
+    *,
+    expected_head_sha: str,
+    expected_base_sha: str,
+) -> str:
+    """Return an actionable gate detail string for a fail-closed review reason."""
+    if reason_code == "PROVIDER_DISABLED":
+        return "Provider 'none' is disabled and can never greenlight enforcement"
+    if reason_code == "HEAD_SHA_MISMATCH_PRE":
+        return (
+            f"Live PR head SHA changed before review; expected {expected_head_sha} "
+            "(stale target, failing closed)"
+        )
+    if reason_code == "BASE_SHA_MISMATCH_PRE":
+        return (
+            f"Live PR base SHA changed before review; expected {expected_base_sha} "
+            "(stale target, failing closed)"
+        )
+    if reason_code == "HEAD_SHA_MISMATCH_POST":
+        return (
+            f"Live PR head SHA changed during review; expected {expected_head_sha} "
+            "(stale target, failing closed)"
+        )
+    if reason_code == "BASE_SHA_MISMATCH_POST":
+        return (
+            f"Live PR base SHA changed during review; expected {expected_base_sha} "
+            "(stale target, failing closed)"
+        )
+    return f"Review failed closed with reason {reason_code}"
+
+
 def evaluate_gate(
     *,
     mode: str,
@@ -482,6 +514,7 @@ def evaluate_gate(
     cfg_provider = (configured_provider or "").strip().lower()
     rev_provider = (review_provider or "").strip().lower()
     rev_model = (review_model or "").strip()
+    rev_reason = (review_reason_code or "").strip()
 
     if mode not in ALLOWED_MODES:
         return GateDecision(
@@ -531,9 +564,6 @@ def evaluate_gate(
     elif expected_base_sha == expected_head_sha:
         reason_code = "EMPTY_DIFF"
         reason_detail = "Expected base SHA equals expected head SHA"
-    elif cfg_provider == "none" or rev_provider == "none":
-        reason_code = "PROVIDER_DISABLED"
-        reason_detail = "Provider 'none' is disabled and can never greenlight enforcement"
     elif review_result == "skipped":
         reason_code = "UPSTREAM_JOB_SKIPPED"
         reason_detail = "Review job was skipped despite preflight eligibility"
@@ -545,18 +575,35 @@ def evaluate_gate(
         reason_detail = (
             f"Review provider {rev_provider!r} does not match configured provider {cfg_provider!r}"
         )
-    elif not active_registry.is_enforcement_capable(rev_provider):
-        reason_code = "PROVIDER_NOT_ENFORCEMENT_CAPABLE"
-        reason_detail = f"Provider {rev_provider!r} is not enforcement-capable"
     elif active_registry.requires_model(rev_provider) and not is_valid_model_id(rev_model):
         reason_code = "MODEL_REQUIRED"
         reason_detail = f"Missing or invalid explicit model {rev_model!r} for provider {rev_provider!r}"
     elif review_verdict == VERDICT_FAIL:
-        reason_code = review_reason_code or "CHANGES_REQUESTED"
-        reason_detail = f"Review failed closed with reason {reason_code}"
+        if rev_reason == "APPROVED":
+            reason_code = "MALFORMED_VERDICT"
+            reason_detail = "Contradictory FAIL review verdict with reason_code='APPROVED'"
+        elif rev_reason:
+            reason_code = rev_reason
+            reason_detail = _review_fail_reason_detail(
+                reason_code,
+                expected_head_sha=expected_head_sha,
+                expected_base_sha=expected_base_sha,
+            )
+        elif cfg_provider == "none" or rev_provider == "none":
+            reason_code = "MALFORMED_VERDICT"
+            reason_detail = "Missing review reason_code for FAIL verdict under disabled provider"
+        else:
+            reason_code = "CHANGES_REQUESTED"
+            reason_detail = f"Review failed closed with reason {reason_code}"
     elif review_verdict != VERDICT_PASS:
         reason_code = "MALFORMED_VERDICT"
         reason_detail = f"Unrecognized review verdict {review_verdict!r}"
+    elif cfg_provider == "none" or rev_provider == "none":
+        reason_code = "PROVIDER_DISABLED"
+        reason_detail = "Provider 'none' is disabled and can never greenlight enforcement"
+    elif not active_registry.is_enforcement_capable(rev_provider):
+        reason_code = "PROVIDER_NOT_ENFORCEMENT_CAPABLE"
+        reason_detail = f"Provider {rev_provider!r} is not enforcement-capable"
     elif (
         not exact_head_verified
         or not is_valid_sha(reviewed_head_sha)
@@ -576,7 +623,7 @@ def evaluate_gate(
     elif rev_model != configured_model.strip():
         reason_code = "MODEL_MISMATCH"
         reason_detail = "Review model does not match the configured model"
-    elif preflight_reason_code != "ELIGIBLE" or review_reason_code != "APPROVED":
+    elif preflight_reason_code != "ELIGIBLE" or rev_reason != "APPROVED":
         reason_code = "MALFORMED_VERDICT"
         reason_detail = "Passing review requires explicit eligibility and approval"
     elif type(blocking_count) is not int or blocking_count < 0:

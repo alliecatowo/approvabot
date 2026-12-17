@@ -562,6 +562,136 @@ class TestGateDecision(unittest.TestCase):
         self.assertEqual(negative_blocking.reason_code, "MALFORMED_VERDICT")
         self.assertEqual(negative_blocking.exit_code, 1)
 
+    def test_disabled_provider_preserves_stale_target_and_live_failures_fail_closed(self) -> None:
+        for mode, expected_exit in (("report-only", 0), ("enforce", 1)):
+            for rev_reason in (
+                "HEAD_SHA_MISMATCH_PRE",
+                "BASE_SHA_MISMATCH_PRE",
+                "GITHUB_API_ERROR",
+                "PR_NOT_OPEN",
+                "DRAFT_PR",
+                "OPT_IN_MISSING",
+                "UNTRUSTED_FORK_PR",
+                "PROVIDER_DISABLED",
+            ):
+                with self.subTest(mode=mode, reason=rev_reason):
+                    dec = evaluate_gate(
+                        mode=mode,
+                        configured_provider="none",
+                        preflight_result="success",
+                        preflight_eligible=True,
+                        preflight_reason_code="ELIGIBLE",
+                        expected_head_sha=self.HEAD,
+                        expected_base_sha=self.BASE,
+                        review_result="success",
+                        review_verdict="FAIL",
+                        review_reason_code=rev_reason,
+                        reviewed_head_sha="",
+                        reviewed_base_sha="",
+                        exact_head_verified=False,
+                        blocking_count=0,
+                        review_provider="none",
+                        review_model="",
+                    )
+                    self.assertEqual(dec.verdict, "FAIL")
+                    self.assertFalse(dec.gate_passed)
+                    self.assertEqual(dec.reason_code, rev_reason)
+                    self.assertEqual(dec.exit_code, expected_exit)
+                    if rev_reason == "HEAD_SHA_MISMATCH_PRE":
+                        self.assertIn(self.HEAD, dec.reason_detail)
+                        self.assertIn("stale target", dec.reason_detail)
+                    elif rev_reason == "BASE_SHA_MISMATCH_PRE":
+                        self.assertIn(self.BASE, dec.reason_detail)
+                        self.assertIn("stale target", dec.reason_detail)
+
+            # Skipped or failed review jobs under provider='none' must not be masked as PROVIDER_DISABLED.
+            for review_result, expected_code in (
+                ("skipped", "UPSTREAM_JOB_SKIPPED"),
+                ("failure", "UPSTREAM_JOB_FAILED"),
+                ("cancelled", "UPSTREAM_JOB_FAILED"),
+            ):
+                with self.subTest(mode=mode, review_result=review_result):
+                    dec = evaluate_gate(
+                        mode=mode,
+                        configured_provider="none",
+                        preflight_result="success",
+                        preflight_eligible=True,
+                        preflight_reason_code="ELIGIBLE",
+                        expected_head_sha=self.HEAD,
+                        expected_base_sha=self.BASE,
+                        review_result=review_result,
+                        review_verdict="",
+                        review_reason_code="",
+                        reviewed_head_sha="",
+                        reviewed_base_sha="",
+                        exact_head_verified=False,
+                        blocking_count=0,
+                        review_provider="",
+                        review_model="",
+                    )
+                    self.assertEqual(dec.verdict, "FAIL")
+                    self.assertFalse(dec.gate_passed)
+                    self.assertEqual(dec.reason_code, expected_code)
+                    self.assertEqual(dec.exit_code, expected_exit)
+
+            # Spoofed/missing review_provider or malformed/contradictory review outputs fail closed.
+            for case_name, rev_provider, rev_verdict, rev_reason, expected_code in (
+                ("missing_provider", "", "FAIL", "PROVIDER_DISABLED", "PROVIDER_MISMATCH"),
+                ("spoofed_anthropic_pass", "anthropic", "PASS", "APPROVED", "PROVIDER_MISMATCH"),
+                ("contradictory_fail_approved", "none", "FAIL", "APPROVED", "MALFORMED_VERDICT"),
+                ("empty_fail_reason", "none", "FAIL", "", "MALFORMED_VERDICT"),
+                ("empty_verdict", "none", "", "", "MALFORMED_VERDICT"),
+                ("bogus_verdict", "none", "APPROVE", "APPROVED", "MALFORMED_VERDICT"),
+            ):
+                with self.subTest(mode=mode, case=case_name):
+                    dec = evaluate_gate(
+                        mode=mode,
+                        configured_provider="none",
+                        preflight_result="success",
+                        preflight_eligible=True,
+                        preflight_reason_code="ELIGIBLE",
+                        expected_head_sha=self.HEAD,
+                        expected_base_sha=self.BASE,
+                        review_result="success",
+                        review_verdict=rev_verdict,
+                        review_reason_code=rev_reason,
+                        reviewed_head_sha="",
+                        reviewed_base_sha="",
+                        exact_head_verified=False,
+                        blocking_count=0,
+                        review_provider=rev_provider,
+                        review_model="",
+                    )
+                    self.assertEqual(dec.verdict, "FAIL")
+                    self.assertFalse(dec.gate_passed)
+                    self.assertEqual(dec.reason_code, expected_code)
+                    self.assertEqual(dec.exit_code, expected_exit)
+
+        # Contradictory FAIL + APPROVED is also rejected for enforcement-capable providers.
+        contradictory_anthropic = evaluate_gate(
+            mode="enforce",
+            configured_provider="anthropic",
+            configured_model=VALID_MODEL,
+            preflight_result="success",
+            preflight_eligible=True,
+            preflight_reason_code="ELIGIBLE",
+            expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
+            review_result="success",
+            review_verdict="FAIL",
+            review_reason_code="APPROVED",
+            reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
+            exact_head_verified=True,
+            blocking_count=0,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
+        )
+        self.assertEqual(contradictory_anthropic.verdict, "FAIL")
+        self.assertFalse(contradictory_anthropic.gate_passed)
+        self.assertEqual(contradictory_anthropic.reason_code, "MALFORMED_VERDICT")
+        self.assertEqual(contradictory_anthropic.exit_code, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

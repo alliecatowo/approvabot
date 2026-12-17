@@ -192,7 +192,6 @@ def run_review(
             ),
             ctx=live_ctx_before,
             config=config,
-            reviewed_head_sha=live_ctx_before.head_sha,
         )
 
     if live_ctx_before.base_sha != event_ctx.base_sha:
