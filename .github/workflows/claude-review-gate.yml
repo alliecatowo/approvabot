@@ -100,11 +100,11 @@ jobs:
     steps:
       - name: Evaluate preflight trust, config, and opt-in policy
         id: eval
-        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@d280bad81a0fa60154e3cde9f8689a9b49fc830e
+        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@6555ba789e34bfeca51a93dccd9e6047fba9cf51
         with:
           command: "preflight"
-          expected_engine_sha: "d280bad81a0fa60154e3cde9f8689a9b49fc830e"
-          expected_engine_digest: "ea06fcd18f7c03c5aa184e9db01f767aaf185154c3175b0f0eeed97b5df2321c"
+          expected_engine_sha: "6555ba789e34bfeca51a93dccd9e6047fba9cf51"
+          expected_engine_digest: "6bdd563327972511be76340173825ee94fcf5b2fc6271f631693235a31f45986"
         env:
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
           CLAUDE_GATE_OPT_IN_MODE: ${{ inputs.opt_in_mode }}
@@ -138,11 +138,11 @@ jobs:
     steps:
       - name: Run read-only defensive review against immutable diff
         id: run
-        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@d280bad81a0fa60154e3cde9f8689a9b49fc830e
+        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@6555ba789e34bfeca51a93dccd9e6047fba9cf51
         with:
           command: "review"
-          expected_engine_sha: "d280bad81a0fa60154e3cde9f8689a9b49fc830e"
-          expected_engine_digest: "ea06fcd18f7c03c5aa184e9db01f767aaf185154c3175b0f0eeed97b5df2321c"
+          expected_engine_sha: "6555ba789e34bfeca51a93dccd9e6047fba9cf51"
+          expected_engine_digest: "6bdd563327972511be76340173825ee94fcf5b2fc6271f631693235a31f45986"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -178,11 +178,11 @@ jobs:
     steps:
       - name: Evaluate fail-closed exact-head gate decision
         id: decide
-        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@d280bad81a0fa60154e3cde9f8689a9b49fc830e
+        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@6555ba789e34bfeca51a93dccd9e6047fba9cf51
         with:
           command: "gate"
-          expected_engine_sha: "d280bad81a0fa60154e3cde9f8689a9b49fc830e"
-          expected_engine_digest: "ea06fcd18f7c03c5aa184e9db01f767aaf185154c3175b0f0eeed97b5df2321c"
+          expected_engine_sha: "6555ba789e34bfeca51a93dccd9e6047fba9cf51"
+          expected_engine_digest: "6bdd563327972511be76340173825ee94fcf5b2fc6271f631693235a31f45986"
         env:
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
           CLAUDE_GATE_PROVIDER: ${{ inputs.provider }}
