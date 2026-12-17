@@ -1,0 +1,19 @@
+{
+  "name": "approvabot-sandbox-comment",
+  "description": "Strictly separate, disabled-by-default optional sandbox publisher for a single deduplicated ApprovaBot PR summary comment (metadata:read and pull_requests:write only; never approves or merges PRs).",
+  "url": "https://example.invalid/approvabot/sandbox-comment",
+  "setup_url": "https://example.invalid/approvabot/sandbox-comment/setup",
+  "setup_on_update": false,
+  "redirect_url": "https://example.invalid/approvabot/sandbox-comment/manifest-callback",
+  "public": false,
+  "request_oauth_on_install": false,
+  "hook_attributes": {
+    "url": "https://example.invalid/approvabot/sandbox-comment/webhook-disabled",
+    "active": false
+  },
+  "default_permissions": {
+    "metadata": "read",
+    "pull_requests": "write"
+  },
+  "default_events": []
+}

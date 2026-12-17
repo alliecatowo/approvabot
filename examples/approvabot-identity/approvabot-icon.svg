@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="approvabot-icon-title approvabot-icon-desc">
+  <title id="approvabot-icon-title">ApprovaBot Icon</title>
+  <desc id="approvabot-icon-desc">High-contrast rounded navy emblem containing an emerald-outlined geometric shield and crisp white verification checkmark representing read-only-decoupled pull request checks.</desc>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#0F172A" stroke="#334155" stroke-width="2" />
+  <path d="M64 22 L96 34 V62 C96 83 82 97 64 106 C46 97 32 83 32 62 V34 Z" fill="#16243D" stroke="#34D399" stroke-width="6" stroke-linejoin="round" />
+  <path d="M48 64 L59 75 L82 50" fill="none" stroke="#F8FAFC" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
