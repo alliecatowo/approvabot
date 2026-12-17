@@ -1,0 +1,65 @@
+name: CI & Enforced Claude Review Gate
+
+# Enforced gate caller paired with native GitHub auto-merge protection:
+# - Triggers strictly on 'pull_request' (never 'pull_request_target')
+# - Runs normal 'ci' and 'claude-review' as separate required status checks
+# - Auto-merge is NOT performed by this workflow; GitHub native auto-merge must
+#   be gated separately via Repository Rulesets / Branch Protection requiring
+#   both 'ci' and 'claude-review / gate' plus human approvals.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+concurrency:
+  group: enforced-gate-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 1
+
+      - name: Run repository tests
+        shell: bash
+        run: |
+          echo "Replace with your repository test suite (e.g., pytest / unittest / npm test)."
+
+  claude-review:
+    name: claude-review
+    # Pin to an immutable 40-char commit SHA of the trusted gate repository.
+    # Never reference a mutable branch or tag such as @main or @v1.
+    uses: <OWNER>/claude-review-gate/.github/workflows/claude-review-gate.yml@<PINNED_40_CHAR_COMMIT_SHA>
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      mode: "enforce"
+      opt_in_mode: "always-same-repo"
+      # Keep provider: 'none' until offline + report-only shadow verification passes.
+      # When ready to enable live reviews, set provider: 'anthropic' and uncomment
+      # the explicit secret block below (never use 'secrets: inherit').
+      provider: "none"
+      model: "claude-sonnet-4-20250514"
+      max_diff_bytes: 120000
+      max_files: 40
+      allowed_associations: "OWNER,MEMBER,COLLABORATOR"
+      allow_draft: false
+    # secrets:
+    #   ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

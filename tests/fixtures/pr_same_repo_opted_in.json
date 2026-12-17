@@ -1,0 +1,41 @@
+{
+  "action": "opened",
+  "number": 42,
+  "pull_request": {
+    "number": 42,
+    "state": "open",
+    "draft": false,
+    "title": "Harden input validation in parser",
+    "body": "Adds strict bounds checks for incoming config values.",
+    "author_association": "MEMBER",
+    "user": {
+      "login": "trusted-maintainer"
+    },
+    "labels": [
+      {
+        "name": "claude-review"
+      },
+      {
+        "name": "security"
+      }
+    ],
+    "head": {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ref": "feature/harden-parser",
+      "repo": {
+        "id": 1001,
+        "full_name": "acme/widget",
+        "fork": false
+      }
+    },
+    "base": {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "ref": "main",
+      "repo": {
+        "id": 1001,
+        "full_name": "acme/widget",
+        "fork": false
+      }
+    }
+  }
+}
