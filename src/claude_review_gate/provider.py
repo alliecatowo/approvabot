@@ -305,6 +305,60 @@ def _content_length_exceeds(headers: Any, max_bytes: int) -> bool:
     return False
 
 
+CREDENTIAL_KIND_API_KEY = "api_key"
+CREDENTIAL_KIND_WIF = "wif"
+CREDENTIAL_KINDS: frozenset[str] = frozenset({CREDENTIAL_KIND_API_KEY, CREDENTIAL_KIND_WIF})
+
+
+class CredentialResolutionError(Exception):
+    """Fail-closed credential resolution failure carrying only fixed, secret-free text."""
+
+    def __init__(self, reason_code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason_code = reason_code
+        self.detail = detail
+
+
+class CredentialSource(Protocol):
+    """Explicitly selected non-API-key Anthropic credential source yielding a bearer token."""
+
+    kind: str
+
+    def resolve_bearer(self, timeout_seconds: float) -> str:
+        """Return a bearer token or raise CredentialResolutionError (never fall back)."""
+
+
+class ApiKeyCredentialSource:
+    """Typed selection of the existing x-api-key mode (request behavior is unchanged)."""
+
+    kind = CREDENTIAL_KIND_API_KEY
+
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key.strip() if isinstance(api_key, str) else ""
+
+    def __repr__(self) -> str:
+        return "ApiKeyCredentialSource(api_key=[REDACTED])"
+
+
+def select_credential_source(
+    kind: str,
+    *,
+    api_key: str = "",
+    wif_source: CredentialSource | None = None,
+) -> ApiKeyCredentialSource | CredentialSource:
+    """Strict explicit selection. Selecting WIF never consults or forwards ``api_key``."""
+    if kind == CREDENTIAL_KIND_API_KEY:
+        return ApiKeyCredentialSource(api_key)
+    if kind == CREDENTIAL_KIND_WIF:
+        if wif_source is None or getattr(wif_source, "kind", None) != CREDENTIAL_KIND_WIF:
+            raise ValueError(
+                "Credential source 'wif' selected but no WIF source is configured; "
+                "no fallback to another credential"
+            )
+        return wif_source
+    raise ValueError(f"Unsupported credential source kind {kind!r}")
+
+
 class AnthropicProvider:
     """Strictly read-only Anthropic Messages API provider (Claude first, explicit model required)."""
 
@@ -318,6 +372,7 @@ class AnthropicProvider:
     )
     ENDPOINT = "https://api.anthropic.com/v1/messages"
     API_VERSION = "2023-06-01"
+    WIF_API_VERSION = "2026-10-21"
     MAX_RESPONSE_BYTES = 1_048_576
 
     def __init__(
@@ -328,8 +383,26 @@ class AnthropicProvider:
         timeout_seconds: float = 45.0,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         opener: Callable[[urllib.request.Request, float], tuple[int, bytes]] | None = None,
+        credential_source: ApiKeyCredentialSource | CredentialSource | None = None,
     ) -> None:
         self._endpoint = _validate_anthropic_endpoint(endpoint)
+        self._credential_source: CredentialSource | None = None
+        if isinstance(credential_source, ApiKeyCredentialSource):
+            supplied = api_key.strip() if isinstance(api_key, str) else ""
+            if supplied and supplied != credential_source.api_key:
+                raise ValueError("Ambiguous credentials: api_key conflicts with credential_source")
+            api_key = credential_source.api_key
+        elif credential_source is not None:
+            if isinstance(api_key, str) and api_key.strip():
+                raise ValueError(
+                    "Ambiguous credentials: api_key must be empty when a non-API-key "
+                    "credential_source is selected"
+                )
+            if getattr(credential_source, "kind", None) not in CREDENTIAL_KINDS or not callable(
+                getattr(credential_source, "resolve_bearer", None)
+            ):
+                raise ValueError("Unsupported credential_source")
+            self._credential_source = credential_source
         if (
             isinstance(max_response_bytes, bool)
             or not isinstance(max_response_bytes, int)
@@ -389,25 +462,69 @@ class AnthropicProvider:
                 model=model,
             )
 
-        if not self._api_key:
-            return ProviderResponse(
-                ok=False,
-                raw_text="",
-                reason_code="PROVIDER_NOT_CONFIGURED",
-                reason_detail="ANTHROPIC_API_KEY is missing or empty; failing closed",
-                provider_name=self.name,
-                model=model,
-            )
+        timeout = min(self._timeout_seconds, request.timeout_seconds)
+        auth_header: dict[str, str]
+        auth_secrets: tuple[str, ...]
+        if self._credential_source is not None:
+            # Explicit non-API-key selection: any failure is terminal; no other credential is used.
+            try:
+                bearer = self._credential_source.resolve_bearer(timeout)
+            except CredentialResolutionError as exc:
+                return ProviderResponse(
+                    ok=False,
+                    raw_text="",
+                    reason_code=exc.reason_code,
+                    reason_detail=exc.detail,
+                    provider_name=self.name,
+                    model=model,
+                )
+            except Exception:
+                return ProviderResponse(
+                    ok=False,
+                    raw_text="",
+                    reason_code="PROVIDER_ERROR",
+                    reason_detail="Anthropic credential source failed unexpectedly; failing closed",
+                    provider_name=self.name,
+                    model=model,
+                )
+            if (
+                not isinstance(bearer, str)
+                or not bearer
+                or len(bearer) > 8192
+                or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in bearer)
+            ):
+                return ProviderResponse(
+                    ok=False,
+                    raw_text="",
+                    reason_code="PROVIDER_NOT_CONFIGURED",
+                    reason_detail="Anthropic bearer credential is missing or invalid; failing closed",
+                    provider_name=self.name,
+                    model=model,
+                )
+            auth_header = {"Authorization": f"Bearer {bearer}"}
+            auth_secrets = (bearer,)
+        else:
+            if not self._api_key:
+                return ProviderResponse(
+                    ok=False,
+                    raw_text="",
+                    reason_code="PROVIDER_NOT_CONFIGURED",
+                    reason_detail="ANTHROPIC_API_KEY is missing or empty; failing closed",
+                    provider_name=self.name,
+                    model=model,
+                )
 
-        if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in self._api_key):
-            return ProviderResponse(
-                ok=False,
-                raw_text="",
-                reason_code="PROVIDER_NOT_CONFIGURED",
-                reason_detail="ANTHROPIC_API_KEY contains invalid characters; failing closed",
-                provider_name=self.name,
-                model=model,
-            )
+            if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in self._api_key):
+                return ProviderResponse(
+                    ok=False,
+                    raw_text="",
+                    reason_code="PROVIDER_NOT_CONFIGURED",
+                    reason_detail="ANTHROPIC_API_KEY contains invalid characters; failing closed",
+                    provider_name=self.name,
+                    model=model,
+                )
+            auth_header = {"x-api-key": self._api_key}
+            auth_secrets = (self._api_key,)
 
         # Strictly no tools, no tool_choice; omit temperature for models that reject sampling params.
         payload: dict[str, Any] = {
@@ -421,8 +538,8 @@ class AnthropicProvider:
         body_bytes = json.dumps(payload).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
-            "x-api-key": self._api_key,
-            "anthropic-version": self.API_VERSION,
+            **auth_header,
+            "anthropic-version": self.WIF_API_VERSION if self._credential_source is not None else self.API_VERSION,
             "User-Agent": "claude-review-gate/1.0.0",
         }
         req = urllib.request.Request(
@@ -432,7 +549,6 @@ class AnthropicProvider:
             method="POST",
         )
 
-        timeout = min(self._timeout_seconds, request.timeout_seconds)
         try:
             status, resp_bytes = self._opener(req, timeout)
         except urllib.error.HTTPError as exc:
@@ -474,7 +590,7 @@ class AnthropicProvider:
             )
             safe_err = sanitize_error_detail(
                 str(exc),
-                secrets=(self._api_key,),
+                secrets=auth_secrets,
                 max_chars=MAX_ERROR_DETAIL_CHARS - len(prefix),
                 fallback="timed out" if is_timeout else type(exc).__name__,
             )
@@ -762,7 +878,17 @@ def create_provider(
     *,
     api_key: str = "",
     registry: ProviderRegistry | None = None,
+    credential_source: ApiKeyCredentialSource | CredentialSource | None = None,
 ) -> ReviewProvider:
-    """Factory returning the configured read-only provider from the provider registry."""
+    """Factory returning the configured read-only provider from the provider registry.
+
+    ``credential_source`` is an explicit, additive selection for the default 'anthropic' provider
+    only. A non-API-key source is rejected when an ``api_key`` is also supplied (no ambiguity,
+    no fallback); callers must not forward an ambient key when selecting WIF.
+    """
+    if credential_source is not None:
+        if (provider_name or "").strip().lower() != AnthropicProvider.name or registry is not None:
+            raise ValueError("credential_source is only supported for the default 'anthropic' provider")
+        return AnthropicProvider(api_key=api_key, credential_source=credential_source)
     active_registry = registry or DEFAULT_REGISTRY
     return active_registry.create(provider_name, api_key=api_key)

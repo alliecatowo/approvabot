@@ -10,7 +10,7 @@ jobs:
   report:
     name: consumer-advisory
     if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
-    uses: alliecatowo/claude-review-gate-action/.github/workflows/claude-review-gate.yml@5aadac657a127a41cc94c33ef5ff40f4465d9868
+    uses: alliecatowo/claude-review-gate-action/.github/workflows/claude-review-gate.yml@e3733e3edf8d76d85abc360be8f9884d026c34d2
     permissions:
       contents: read # Resolve the pinned engine in this private repository.
       pull-requests: read # Verify metadata for this pull request.
