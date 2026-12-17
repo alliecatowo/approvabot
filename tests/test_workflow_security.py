@@ -758,6 +758,67 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
                 self.assertEqual(gate_kv["gate_passed"], "false")
                 self.assertEqual(gate_kv["reason_code"], expected_reason)
 
+    def test_workflow_path_report_only_disabled_provider_retains_stale_target_reasons(self) -> None:
+        pr_obj = self.same_repo_event["pull_request"]
+        cfg = GateConfig(mode="report-only", provider="none", model="")
+
+        pf, _ = run_preflight(
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.same_repo_event,
+            config=cfg,
+        )
+        self.assertTrue(pf.eligible)
+
+        stale_head = json.loads(json.dumps(pr_obj))
+        stale_head["head"]["sha"] = "d" * 40
+        stale_base = json.loads(json.dumps(pr_obj))
+        stale_base["base"]["sha"] = "9" * 40
+
+        for label, live_pr, expected_reason in (
+            ("fresh_target", pr_obj, "PROVIDER_DISABLED"),
+            ("stale_head", stale_head, "HEAD_SHA_MISMATCH_PRE"),
+            ("stale_base", stale_base, "BASE_SHA_MISMATCH_PRE"),
+        ):
+            with self.subTest(case=label):
+                verdict = run_review(
+                    event_name="pull_request",
+                    repository="acme/widget",
+                    event_payload=self.same_repo_event,
+                    config=cfg,
+                    github_client=GitHubReadOnlyClient("ghs_ro", opener=self._gh_opener(live_pr)),
+                )
+                self.assertEqual(verdict.verdict, "FAIL")
+                self.assertEqual(verdict.reason_code, expected_reason)
+                self.assertEqual(verdict.reviewed_head_sha, "")
+                self.assertFalse(verdict.exact_head_verified)
+
+                dec = run_gate(
+                    mode=cfg.mode,
+                    configured_provider=cfg.provider,
+                    configured_model=cfg.model,
+                    preflight_result="success",
+                    preflight_eligible=pf.eligible,
+                    preflight_reason_code=pf.reason_code,
+                    expected_head_sha=pf.head_sha,
+                    expected_base_sha=pf.base_sha,
+                    review_result="success",
+                    review_verdict=verdict.verdict,
+                    review_reason_code=verdict.reason_code,
+                    reviewed_head_sha=verdict.reviewed_head_sha,
+                    reviewed_base_sha=verdict.base_sha if verdict.exact_head_verified else "",
+                    exact_head_verified=verdict.exact_head_verified,
+                    blocking_count=verdict.blocking_count,
+                    review_provider=verdict.provider,
+                    review_model=verdict.model,
+                )
+                self.assertEqual(dec.verdict, "FAIL")
+                self.assertFalse(dec.gate_passed)
+                self.assertEqual(dec.exit_code, 0)
+                self.assertEqual(dec.reason_code, expected_reason)
+                self.assertEqual(dec.reviewed_head_sha, "")
+                self.assertEqual(dec.reviewed_base_sha, "")
+
 
 if __name__ == "__main__":
     unittest.main()

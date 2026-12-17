@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from claude_review_gate.cli import main as cli_main
+from claude_review_gate.comment import GitHubCommentClient
 from claude_review_gate.github_api import GitHubAPIError, GitHubReadOnlyClient
 from claude_review_gate.integrity import compute_engine_digest, verify_engine_trust_root
 from claude_review_gate.models import DiffBundle, DiffFile, GateConfig
@@ -30,11 +31,14 @@ from claude_review_gate.provider import (
 from claude_review_gate.runner import (
     build_review_comment_payload_b64,
     finalize_gate_comment_payload_b64,
+    format_gate_summary,
     run_gate,
     run_preflight,
+    run_publish_comment,
     run_review,
     write_github_output,
 )
+from claude_review_gate.sanitize import decode_comment_payload
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -338,7 +342,27 @@ class TestRunnerAndProviders(unittest.TestCase):
         )
         self.assertEqual(res_pre.verdict, "FAIL")
         self.assertEqual(res_pre.reason_code, "HEAD_SHA_MISMATCH_PRE")
+        self.assertEqual(res_pre.reviewed_head_sha, "")
+        self.assertFalse(res_pre.exact_head_verified)
         self.assertEqual(len(opener_pre.requests), 1)
+
+        # Pre-review base drift
+        drifted_base_pre = json.loads(json.dumps(self.pr_obj))
+        drifted_base_pre["base"]["sha"] = "8" * 40
+        opener_base_pre = _FakeGitHubOpener(drifted_base_pre, self.compare_payload)
+        res_base_pre = run_review(
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.event_payload,
+            config=cfg,
+            github_client=GitHubReadOnlyClient("ghp_dummy", opener=opener_base_pre),
+            provider=provider,
+        )
+        self.assertEqual(res_base_pre.verdict, "FAIL")
+        self.assertEqual(res_base_pre.reason_code, "BASE_SHA_MISMATCH_PRE")
+        self.assertEqual(res_base_pre.reviewed_head_sha, "")
+        self.assertFalse(res_base_pre.exact_head_verified)
+        self.assertEqual(len(opener_base_pre.requests), 1)
 
         # Post-review head drift (TOCTOU)
         drifted_post = json.loads(json.dumps(self.pr_obj))
@@ -876,6 +900,187 @@ class TestRunnerAndProviders(unittest.TestCase):
             review_comment_payload_b64=rev_b64,
         )
         self.assertEqual(final_b64, "")
+
+    def test_disabled_provider_preserves_stale_head_base_and_live_drift_end_to_end(self) -> None:
+        stale_head_pr = json.loads(json.dumps(self.pr_obj))
+        stale_head_pr["head"]["sha"] = "d" * 40
+
+        stale_base_pr = json.loads(json.dumps(self.pr_obj))
+        stale_base_pr["base"]["sha"] = "9" * 40
+
+        closed_pr = json.loads(json.dumps(self.pr_obj))
+        closed_pr["state"] = "closed"
+
+        def _api_err_opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+            err = urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, None)
+            err.close()
+            raise err
+
+        scenarios = [
+            ("fresh_target", self.pr_obj, "PROVIDER_DISABLED", None, ""),
+            ("stale_head", stale_head_pr, "HEAD_SHA_MISMATCH_PRE", "STALE_HEAD_SKIPPED", "d" * 40),
+            ("stale_base", stale_base_pr, "BASE_SHA_MISMATCH_PRE", "STALE_BASE_SKIPPED", "9" * 40),
+            ("live_closed", closed_pr, "PR_NOT_OPEN", "PR_NOT_OPEN", "closed"),
+            ("api_error", None, "GITHUB_API_ERROR", None, "503"),
+        ]
+
+        for mode, expected_exit in (("report-only", 0), ("enforce", 1)):
+            cfg = GateConfig(mode=mode, provider="none", model="")
+            pf, _ = run_preflight(
+                event_name="pull_request",
+                repository="acme/widget",
+                event_payload=self.event_payload,
+                config=cfg,
+            )
+            self.assertTrue(pf.eligible)
+
+            for name, live_pr, expected_reason, expected_publish_skip, expected_summary_token in scenarios:
+                with self.subTest(mode=mode, scenario=name):
+                    if live_pr is not None:
+                        opener = _FakeGitHubOpener(live_pr, self.compare_payload)
+                        client = GitHubReadOnlyClient("ghp_dummy", opener=opener)
+                    else:
+                        opener = None
+                        client = GitHubReadOnlyClient("ghp_dummy", opener=_api_err_opener)
+
+                    verdict = run_review(
+                        event_name="pull_request",
+                        repository="acme/widget",
+                        event_payload=self.event_payload,
+                        config=cfg,
+                        github_client=client,
+                    )
+                    self.assertEqual(verdict.verdict, "FAIL")
+                    self.assertEqual(verdict.reason_code, expected_reason)
+                    self.assertEqual(verdict.reviewed_head_sha, "")
+                    self.assertFalse(verdict.exact_head_verified)
+                    if opener is not None:
+                        self.assertEqual(len(opener.requests), 1)  # Only GET /pulls/42; no compare/provider call.
+
+                    rev_b64 = build_review_comment_payload_b64(
+                        verdict,
+                        expected_head_sha=pf.head_sha,
+                        expected_base_sha=pf.base_sha,
+                        enforcement_mode=cfg.mode,
+                    )
+                    reviewed_base_sha = verdict.base_sha if verdict.exact_head_verified else ""
+                    gate = run_gate(
+                        mode=cfg.mode,
+                        configured_provider=cfg.provider,
+                        configured_model=cfg.model,
+                        preflight_result="success",
+                        preflight_eligible=pf.eligible,
+                        preflight_reason_code=pf.reason_code,
+                        expected_head_sha=pf.head_sha,
+                        expected_base_sha=pf.base_sha,
+                        review_result="success",
+                        review_verdict=verdict.verdict,
+                        review_reason_code=verdict.reason_code,
+                        reviewed_head_sha=verdict.reviewed_head_sha,
+                        reviewed_base_sha=reviewed_base_sha,
+                        exact_head_verified=verdict.exact_head_verified,
+                        blocking_count=verdict.blocking_count,
+                        review_provider=verdict.provider,
+                        review_model=verdict.model,
+                    )
+                    self.assertEqual(gate.verdict, "FAIL")
+                    self.assertFalse(gate.gate_passed)
+                    self.assertEqual(gate.reason_code, expected_reason)
+                    self.assertEqual(gate.reviewed_head_sha, "")
+                    self.assertEqual(gate.reviewed_base_sha, "")
+                    self.assertEqual(gate.exit_code, expected_exit)
+
+                    gate_md = format_gate_summary(gate)
+                    self.assertIn(f"`FAIL` (`{expected_reason}`)", gate_md)
+                    self.assertIn("- **Reviewed Head SHA:** `n/a`", gate_md)
+                    self.assertIn("- **Reviewed Base SHA:** `n/a`", gate_md)
+
+                    final_b64 = finalize_gate_comment_payload_b64(
+                        decision=gate,
+                        preflight_eligible=pf.eligible,
+                        repository="acme/widget",
+                        pr_number=42,
+                        review_comment_payload_b64=rev_b64,
+                    )
+                    self.assertTrue(final_b64)
+                    decoded = decode_comment_payload(final_b64, require_final=True)
+                    self.assertEqual(decoded.verdict, "FAIL")
+                    self.assertFalse(decoded.gate_passed)
+                    self.assertEqual(decoded.reason_code, expected_reason)
+                    self.assertEqual(decoded.reviewed_head_sha, "")
+                    self.assertEqual(decoded.reviewed_base_sha, "")
+                    if expected_summary_token:
+                        self.assertIn(expected_summary_token, decoded.summary)
+
+                    # Default publish_comment=False remains a zero-call no-op; enabled publish skips stale/closed.
+                    if expected_publish_skip is not None and live_pr is not None:
+                        no_call_opener = mock.Mock(side_effect=AssertionError("Must not call API when disabled"))
+                        disabled_pub = run_publish_comment(
+                            publish_enabled=False,
+                            comment_payload_b64=final_b64,
+                            event_name="pull_request",
+                            repository="acme/widget",
+                            event_payload=self.event_payload,
+                            trust_config=cfg,
+                            comment_client=GitHubCommentClient("ghs_dummy", opener=no_call_opener),
+                        )
+                        self.assertEqual(disabled_pub.action, "skipped")
+                        self.assertEqual(disabled_pub.reason_code, "COMMENT_DISABLED")
+
+                        live_pub_opener = mock.Mock(return_value=(200, json.dumps(live_pr).encode("utf-8")))
+                        enabled_pub = run_publish_comment(
+                            publish_enabled=True,
+                            comment_payload_b64=final_b64,
+                            event_name="pull_request",
+                            repository="acme/widget",
+                            event_payload=self.event_payload,
+                            trust_config=cfg,
+                            comment_client=GitHubCommentClient("ghs_dummy", opener=live_pub_opener),
+                        )
+                        self.assertEqual(enabled_pub.action, "skipped")
+                        self.assertEqual(enabled_pub.reason_code, expected_publish_skip)
+                        self.assertEqual(live_pub_opener.call_count, 1)
+
+        # Verify gate CLI output wiring for report-only stale head and stale base.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for reason in ("HEAD_SHA_MISMATCH_PRE", "BASE_SHA_MISMATCH_PRE"):
+                gate_out = tmp_path / f"gate_{reason}.txt"
+                gate_sum = tmp_path / f"gate_{reason}.md"
+                env = {
+                    "GITHUB_OUTPUT": str(gate_out),
+                    "GITHUB_STEP_SUMMARY": str(gate_sum),
+                    "GITHUB_REPOSITORY": "acme/widget",
+                    "PR_REPOSITORY": "acme/widget",
+                    "PR_NUMBER": "42",
+                    "CLAUDE_GATE_MODE": "report-only",
+                    "CLAUDE_GATE_PROVIDER": "none",
+                    "CLAUDE_GATE_MODEL": "",
+                    "PREFLIGHT_RESULT": "success",
+                    "PREFLIGHT_ELIGIBLE": "true",
+                    "PREFLIGHT_REASON_CODE": "ELIGIBLE",
+                    "EXPECTED_HEAD_SHA": "a" * 40,
+                    "EXPECTED_BASE_SHA": "b" * 40,
+                    "REVIEW_RESULT": "success",
+                    "REVIEW_VERDICT": "FAIL",
+                    "REVIEW_REASON_CODE": reason,
+                    "REVIEWED_HEAD_SHA": "",
+                    "REVIEWED_BASE_SHA": "",
+                    "EXACT_HEAD_VERIFIED": "false",
+                    "BLOCKING_COUNT": "0",
+                    "REVIEW_PROVIDER": "none",
+                    "REVIEW_MODEL": "",
+                    "REVIEW_COMMENT_PAYLOAD_B64": "",
+                }
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(cli_main(["gate"]), 0)
+                kv = dict(line.split("=", 1) for line in gate_out.read_text(encoding="utf-8").splitlines())
+                self.assertEqual(kv["verdict"], "FAIL")
+                self.assertEqual(kv["gate_passed"], "false")
+                self.assertEqual(kv["reason_code"], reason)
+                self.assertEqual(kv["reviewed_head_sha"], "")
+                self.assertEqual(kv["reviewed_base_sha"], "")
+                self.assertEqual(kv["enforcement_mode"], "report-only")
 
 
 if __name__ == "__main__":
