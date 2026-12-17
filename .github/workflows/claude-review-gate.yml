@@ -19,22 +19,22 @@ on:
         type: string
         default: "claude-review"
       provider:
-        description: "Review provider: 'none' (default), 'mock', or 'anthropic'"
+        description: "Review provider: 'none' (default fail-closed) or 'anthropic' (explicit model required)"
         required: false
         type: string
         default: "none"
       model:
-        description: "Claude model identifier used when provider is 'anthropic'"
+        description: "Explicit pinned model identifier (required when provider is 'anthropic'; no implicit default)"
         required: false
         type: string
-        default: "claude-sonnet-4-20250514"
+        default: ""
       max_diff_bytes:
-        description: "Maximum total diff bytes allowed before failing closed"
+        description: "Maximum total diff bytes allowed before failing closed (1024..500000)"
         required: false
         type: number
         default: 120000
       max_files:
-        description: "Maximum changed files allowed before failing closed"
+        description: "Maximum changed files allowed before failing closed (1..200)"
         required: false
         type: number
         default: 40
@@ -48,14 +48,9 @@ on:
         required: false
         type: boolean
         default: false
-      gate_ref_override:
-        description: "Optional 40-char commit SHA override for the trusted gate engine repository"
-        required: false
-        type: string
-        default: ""
     secrets:
       ANTHROPIC_API_KEY:
-        description: "Optional Anthropic API key; only exposed to the review job when provider is 'anthropic'"
+        description: "Optional Anthropic API key; exposed only to the review job when provider is 'anthropic'"
         required: false
     outputs:
       verdict:
@@ -67,12 +62,18 @@ on:
       reviewed_head_sha:
         description: "40-character head SHA verified by the reviewer"
         value: ${{ jobs.gate.outputs.reviewed_head_sha }}
+      expected_head_sha:
+        description: "40-character PR head SHA evaluated by preflight"
+        value: ${{ jobs.gate.outputs.expected_head_sha }}
       enforcement_mode:
         description: "Configured enforcement mode (report-only or enforce)"
         value: ${{ jobs.gate.outputs.enforcement_mode }}
       gate_passed:
         description: "Boolean string ('true' or 'false') indicating PASS"
         value: ${{ jobs.gate.outputs.gate_passed }}
+      comment_payload_b64:
+        description: "Bounded, sanitized base64 summary payload for the separate optional comment workflow"
+        value: ${{ jobs.gate.outputs.comment_payload_b64 }}
 
 permissions: {}
 
@@ -81,62 +82,22 @@ jobs:
     name: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
+    permissions: {}
     outputs:
       eligible: ${{ steps.eval.outputs.eligible }}
       reason_code: ${{ steps.eval.outputs.reason_code }}
       head_sha: ${{ steps.eval.outputs.head_sha }}
-      base_sha: ${{ steps.eval.outputs.base_sha }}
       pr_number: ${{ steps.eval.outputs.pr_number }}
-      enforcement_mode: ${{ steps.eval.outputs.enforcement_mode }}
+      repository: ${{ steps.eval.outputs.repository }}
     steps:
-      - name: Resolve trusted gate repository
-        id: resolve
-        shell: bash
-        env:
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-          GATE_REF_OVERRIDE: ${{ inputs.gate_ref_override }}
-        run: |
-          python3 - <<'PY'
-          import os, re, sys
-
-          wf_ref = os.environ.get("WORKFLOW_REF", "")
-          wf_sha = os.environ.get("WORKFLOW_SHA", "").strip()
-          override = os.environ.get("GATE_REF_OVERRIDE", "").strip()
-
-          repo_part = wf_ref.split("/.github/", 1)[0] if "/.github/" in wf_ref else ""
-          if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_part):
-              print(f"Invalid trusted workflow_ref: {wf_ref!r}", file=sys.stderr)
-              sys.exit(1)
-
-          target_sha = override or wf_sha
-          if not re.fullmatch(r"[0-9a-f]{40}", target_sha):
-              print(f"Trusted gate SHA must be a 40-char lowercase hex SHA: {target_sha!r}", file=sys.stderr)
-              sys.exit(1)
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"gate_repo={repo_part}\n")
-              fh.write(f"gate_sha={target_sha}\n")
-          PY
-
-      - name: Checkout trusted gate engine only (never PR code)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: ${{ steps.resolve.outputs.gate_repo }}
-          ref: ${{ steps.resolve.outputs.gate_sha }}
-          path: .claude-review-gate-engine
-          persist-credentials: false
-          submodules: false
-          fetch-depth: 1
-
-      - name: Evaluate preflight trust and opt-in policy
+      - name: Evaluate preflight trust, config, and opt-in policy
         id: eval
-        shell: bash
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@3d565c793e676f3743d2f064b6943aac76d70b74
+        with:
+          command: "preflight"
+          expected_engine_sha: "3d565c793e676f3743d2f064b6943aac76d70b74"
+          expected_engine_digest: "b687c78e6333e04e96dce9505e2744108a8f789fef44d3846ef9eb0ee139ac54"
         env:
-          PYTHONPATH: .claude-review-gate-engine/src
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
           CLAUDE_GATE_OPT_IN_MODE: ${{ inputs.opt_in_mode }}
           CLAUDE_GATE_OPT_IN_LABEL: ${{ inputs.opt_in_label }}
@@ -146,8 +107,6 @@ jobs:
           CLAUDE_GATE_MAX_FILES: ${{ inputs.max_files }}
           CLAUDE_GATE_ALLOWED_ASSOCIATIONS: ${{ inputs.allowed_associations }}
           CLAUDE_GATE_ALLOW_DRAFT: ${{ inputs.allow_draft }}
-        run: |
-          python3 -m claude_review_gate.cli preflight
 
   review:
     name: review
@@ -156,60 +115,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read
-      pull-requests: read
+      contents: read # Required for read-only GitHub compare API diff fetches
+      pull-requests: read # Required for read-only GitHub PR metadata and exact-head checks
     outputs:
       verdict: ${{ steps.run.outputs.verdict }}
       reason_code: ${{ steps.run.outputs.reason_code }}
       reviewed_head_sha: ${{ steps.run.outputs.reviewed_head_sha }}
       exact_head_verified: ${{ steps.run.outputs.exact_head_verified }}
       blocking_count: ${{ steps.run.outputs.blocking_count }}
+      provider: ${{ steps.run.outputs.provider }}
+      model: ${{ steps.run.outputs.model }}
+      comment_payload_b64: ${{ steps.run.outputs.comment_payload_b64 }}
     steps:
-      - name: Resolve trusted gate repository
-        id: resolve
-        shell: bash
-        env:
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-          GATE_REF_OVERRIDE: ${{ inputs.gate_ref_override }}
-        run: |
-          python3 - <<'PY'
-          import os, re, sys
-
-          wf_ref = os.environ.get("WORKFLOW_REF", "")
-          wf_sha = os.environ.get("WORKFLOW_SHA", "").strip()
-          override = os.environ.get("GATE_REF_OVERRIDE", "").strip()
-
-          repo_part = wf_ref.split("/.github/", 1)[0] if "/.github/" in wf_ref else ""
-          if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_part):
-              print(f"Invalid trusted workflow_ref: {wf_ref!r}", file=sys.stderr)
-              sys.exit(1)
-
-          target_sha = override or wf_sha
-          if not re.fullmatch(r"[0-9a-f]{40}", target_sha):
-              print(f"Trusted gate SHA must be a 40-char lowercase hex SHA: {target_sha!r}", file=sys.stderr)
-              sys.exit(1)
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"gate_repo={repo_part}\n")
-              fh.write(f"gate_sha={target_sha}\n")
-          PY
-
-      - name: Checkout trusted gate engine only (never PR code)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: ${{ steps.resolve.outputs.gate_repo }}
-          ref: ${{ steps.resolve.outputs.gate_sha }}
-          path: .claude-review-gate-engine
-          persist-credentials: false
-          submodules: false
-          fetch-depth: 1
-
-      - name: Run read-only defensive review
+      - name: Run read-only defensive review against immutable diff
         id: run
-        shell: bash
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@3d565c793e676f3743d2f064b6943aac76d70b74
+        with:
+          command: "review"
+          expected_engine_sha: "3d565c793e676f3743d2f064b6943aac76d70b74"
+          expected_engine_digest: "b687c78e6333e04e96dce9505e2744108a8f789fef44d3846ef9eb0ee139ac54"
         env:
-          PYTHONPATH: .claude-review-gate-engine/src
           GITHUB_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
@@ -221,8 +146,6 @@ jobs:
           CLAUDE_GATE_MAX_FILES: ${{ inputs.max_files }}
           CLAUDE_GATE_ALLOWED_ASSOCIATIONS: ${{ inputs.allowed_associations }}
           CLAUDE_GATE_ALLOW_DRAFT: ${{ inputs.allow_draft }}
-        run: |
-          python3 -m claude_review_gate.cli review
 
   gate:
     name: gate
@@ -235,14 +158,23 @@ jobs:
       verdict: ${{ steps.decide.outputs.verdict }}
       reason_code: ${{ steps.decide.outputs.reason_code }}
       reviewed_head_sha: ${{ steps.decide.outputs.reviewed_head_sha }}
+      expected_head_sha: ${{ steps.decide.outputs.expected_head_sha }}
       enforcement_mode: ${{ steps.decide.outputs.enforcement_mode }}
       gate_passed: ${{ steps.decide.outputs.gate_passed }}
+      comment_payload_b64: ${{ steps.decide.outputs.comment_payload_b64 }}
     steps:
-      - name: Evaluate fail-closed gate verdict
+      - name: Evaluate fail-closed exact-head gate decision
         id: decide
-        shell: bash
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@3d565c793e676f3743d2f064b6943aac76d70b74
+        with:
+          command: "gate"
+          expected_engine_sha: "3d565c793e676f3743d2f064b6943aac76d70b74"
+          expected_engine_digest: "b687c78e6333e04e96dce9505e2744108a8f789fef44d3846ef9eb0ee139ac54"
         env:
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
+          CLAUDE_GATE_PROVIDER: ${{ inputs.provider }}
+          PR_REPOSITORY: ${{ needs.preflight.outputs.repository }}
+          PR_NUMBER: ${{ needs.preflight.outputs.pr_number }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           PREFLIGHT_ELIGIBLE: ${{ needs.preflight.outputs.eligible }}
           PREFLIGHT_REASON_CODE: ${{ needs.preflight.outputs.reason_code }}
@@ -253,108 +185,6 @@ jobs:
           REVIEWED_HEAD_SHA: ${{ needs.review.outputs.reviewed_head_sha }}
           EXACT_HEAD_VERIFIED: ${{ needs.review.outputs.exact_head_verified }}
           BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
-        run: |
-          python3 - <<'PY'
-          import os, re, sys
-
-          SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-          ALLOWED_MODES = {"report-only", "enforce"}
-
-          def valid_sha(v: str) -> bool:
-              return bool(SHA_RE.fullmatch(v))
-
-          mode = os.environ.get("CLAUDE_GATE_MODE", "report-only").strip()
-          preflight_result = os.environ.get("PREFLIGHT_RESULT", "").strip()
-          preflight_eligible = os.environ.get("PREFLIGHT_ELIGIBLE", "false").strip().lower() == "true"
-          preflight_reason_code = os.environ.get("PREFLIGHT_REASON_CODE", "").strip()
-          expected_head_sha = os.environ.get("EXPECTED_HEAD_SHA", "").strip()
-          review_result = os.environ.get("REVIEW_RESULT", "").strip()
-          review_verdict = os.environ.get("REVIEW_VERDICT", "").strip()
-          review_reason_code = os.environ.get("REVIEW_REASON_CODE", "").strip()
-          reviewed_head_sha = os.environ.get("REVIEWED_HEAD_SHA", "").strip()
-          exact_head_verified = os.environ.get("EXACT_HEAD_VERIFIED", "false").strip().lower() == "true"
-          try:
-              blocking_count = int(os.environ.get("BLOCKING_COUNT", "0").strip() or "0")
-          except ValueError:
-              blocking_count = 1
-
-          if mode not in ALLOWED_MODES:
-              verdict = "FAIL"
-              reason_code = "INVALID_CONFIG"
-              reason_detail = f"Invalid gate enforcement mode {mode!r}; failing closed"
-              gate_passed = False
-              exit_code = 1
-          else:
-              verdict = "FAIL"
-              reason_code = "UPSTREAM_JOB_FAILED"
-              reason_detail = "Gate failed closed due to unverified or failing upstream state"
-
-              if preflight_result != "success":
-                  reason_code = "UPSTREAM_JOB_FAILED"
-                  reason_detail = f"Preflight job did not succeed (result={preflight_result!r})"
-              elif not preflight_eligible:
-                  reason_code = preflight_reason_code or "PREFLIGHT_REJECTED"
-                  reason_detail = f"Preflight marked PR ineligible ({reason_code})"
-              elif not valid_sha(expected_head_sha):
-                  reason_code = "INVALID_HEAD_SHA"
-                  reason_detail = f"Expected head SHA is invalid: {expected_head_sha!r}"
-              elif review_result == "skipped":
-                  reason_code = "UPSTREAM_JOB_SKIPPED"
-                  reason_detail = "Review job was skipped despite preflight eligibility"
-              elif review_result != "success":
-                  reason_code = "UPSTREAM_JOB_FAILED"
-                  reason_detail = f"Review job did not succeed (result={review_result!r})"
-              elif review_verdict == "FAIL":
-                  reason_code = review_reason_code or "CHANGES_REQUESTED"
-                  reason_detail = f"Review failed closed with reason {reason_code}"
-              elif review_verdict != "PASS":
-                  reason_code = "MALFORMED_VERDICT"
-                  reason_detail = f"Unrecognized review verdict {review_verdict!r}"
-              elif not exact_head_verified or not valid_sha(reviewed_head_sha) or reviewed_head_sha != expected_head_sha:
-                  reason_code = "HEAD_SHA_MISMATCH_VERDICT"
-                  reason_detail = (
-                      f"Reviewed head SHA {reviewed_head_sha!r} does not match expected "
-                      f"{expected_head_sha!r} (verified={exact_head_verified})"
-                  )
-              elif blocking_count > 0:
-                  reason_code = "BLOCKING_FINDINGS"
-                  reason_detail = f"Review reported {blocking_count} blocking finding(s)"
-              else:
-                  verdict = "PASS"
-                  reason_code = review_reason_code or "APPROVED"
-                  reason_detail = f"Strict exact-head defensive review passed for {expected_head_sha}"
-
-              gate_passed = verdict == "PASS"
-              exit_code = 0 if mode == "report-only" else (0 if gate_passed else 1)
-
-          out_path = os.environ.get("GITHUB_OUTPUT", "")
-          if out_path:
-              pairs = {
-                  "verdict": verdict,
-                  "reason_code": reason_code,
-                  "reviewed_head_sha": reviewed_head_sha,
-                  "enforcement_mode": mode,
-                  "gate_passed": "true" if gate_passed else "false",
-              }
-              with open(out_path, "a", encoding="utf-8") as fh:
-                  for k, v in pairs.items():
-                      if "\n" in v or "\r" in v:
-                          raise ValueError(f"Unsafe newline in output {k}")
-                      fh.write(f"{k}={v}\n")
-
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(
-                      "### Claude Review Gate — Final Decision\n"
-                      f"- **Verdict:** `{verdict}` (`{reason_code}`)\n"
-                      f"- **Enforcement Mode:** `{mode}`\n"
-                      f"- **Gate Passed:** `{str(gate_passed).lower()}`\n"
-                      f"- **Expected Head SHA:** `{expected_head_sha or 'n/a'}`\n"
-                      f"- **Reviewed Head SHA:** `{reviewed_head_sha or 'n/a'}`\n"
-                      f"- **Detail:** {reason_detail}\n\n"
-                  )
-
-          print(f"[gate] verdict={verdict} reason={reason_code} mode={mode} exit_code={exit_code}")
-          sys.exit(exit_code)
-          PY
+          REVIEW_PROVIDER: ${{ needs.review.outputs.provider }}
+          REVIEW_MODEL: ${{ needs.review.outputs.model }}
+          REVIEW_COMMENT_PAYLOAD_B64: ${{ needs.review.outputs.comment_payload_b64 }}

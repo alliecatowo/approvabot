@@ -2,10 +2,11 @@ name: CI & Enforced Claude Review Gate
 
 # Enforced gate caller paired with native GitHub auto-merge protection:
 # - Triggers strictly on 'pull_request' (never 'pull_request_target')
-# - Runs normal 'ci' and 'claude-review' as separate required status checks
-# - Auto-merge is NOT performed by this workflow; GitHub native auto-merge must
-#   be gated separately via Repository Rulesets / Branch Protection requiring
-#   both 'ci' and 'claude-review / gate' plus human approvals.
+# - Re-reviews automatically on every push ('synchronize') and cancels stale runs
+# - Runs normal 'ci' and read-only 'claude-review' as separate required status checks
+# - Zero write permissions; never approves or merges PRs
+# - Native GitHub auto-merge must be gated separately via Repository Rulesets /
+#   Branch Protection requiring 'ci', 'claude-review / gate', and human approvals.
 
 on:
   pull_request:
@@ -27,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: read # Required to checkout repository for test execution
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -43,20 +44,22 @@ jobs:
 
   claude-review:
     name: claude-review
-    # Pin to an immutable 40-char commit SHA of the trusted gate repository.
+    # Pin to an immutable 40-char commit SHA of alliecatowo/claude-review-gate.
     # Never reference a mutable branch or tag such as @main or @v1.
-    uses: <OWNER>/claude-review-gate/.github/workflows/claude-review-gate.yml@<PINNED_40_CHAR_COMMIT_SHA>
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@<PINNED_40_CHAR_COMMIT_SHA>
     permissions:
-      contents: read
-      pull-requests: read
+      contents: read # Required for read-only compare diff fetches
+      pull-requests: read # Required for read-only PR metadata and exact-head verification
     with:
       mode: "enforce"
       opt_in_mode: "always-same-repo"
-      # Keep provider: 'none' until offline + report-only shadow verification passes.
-      # When ready to enable live reviews, set provider: 'anthropic' and uncomment
-      # the explicit secret block below (never use 'secrets: inherit').
+      # Keep provider: 'none' until offline + report-only shadow verification passes
+      # (provider: 'none' and 'mock' ALWAYS fail closed and can never greenlight enforcement).
+      # When ready to enforce live Claude reviews, set provider: 'anthropic', set an
+      # explicit pinned Claude model ID (e.g. 'claude-sonnet-4-5-20250929'), and
+      # uncomment the explicit secret block below (never use 'secrets: inherit').
       provider: "none"
-      model: "claude-sonnet-4-20250514"
+      model: ""
       max_diff_bytes: 120000
       max_files: 40
       allowed_associations: "OWNER,MEMBER,COLLABORATOR"

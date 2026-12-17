@@ -1,25 +1,52 @@
-"""Static offline security audit of workflows, caller examples, and ruleset template."""
+"""Static security audit & offline workflow-path execution tests for all workflows and examples."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from claude_review_gate.policy import evaluate_gate
+from claude_review_gate.cli import main as cli_main
+from claude_review_gate.comment import GitHubCommentClient
+from claude_review_gate.github_api import GitHubReadOnlyClient
+from claude_review_gate.integrity import compute_engine_digest
+from claude_review_gate.models import GateConfig, TRUSTED_ENGINE_REPOSITORY
+from claude_review_gate.provider import AnthropicProvider
+from claude_review_gate.runner import (
+    build_review_comment_payload_b64,
+    finalize_gate_comment_payload_b64,
+    run_gate,
+    run_preflight,
+    run_publish_comment,
+    run_review,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures"
 REUSABLE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "claude-review-gate.yml"
+COMMENT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "claude-review-comment.yml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "policy-tests.yml"
+ENGINE_ACTION = REPO_ROOT / ".github" / "actions" / "engine" / "action.yml"
 EXAMPLE_REPORT_ONLY = REPO_ROOT / "examples" / "caller-report-only.yml"
 EXAMPLE_ENFORCED = REPO_ROOT / "examples" / "caller-enforced-gate.yml"
+EXAMPLE_WITH_COMMENT = REPO_ROOT / "examples" / "caller-with-optional-comment.yml"
 RULESET_TEMPLATE = REPO_ROOT / "examples" / "ruleset-auto-merge-reference.json"
 
-WORKFLOW_FILES = (
+ALL_WORKFLOW_FILES = (
+    REUSABLE_WORKFLOW,
+    COMMENT_WORKFLOW,
+    CI_WORKFLOW,
+    EXAMPLE_REPORT_ONLY,
+    EXAMPLE_ENFORCED,
+    EXAMPLE_WITH_COMMENT,
+)
+READ_ONLY_WORKFLOW_FILES = (
     REUSABLE_WORKFLOW,
     CI_WORKFLOW,
     EXAMPLE_REPORT_ONLY,
@@ -27,8 +54,15 @@ WORKFLOW_FILES = (
 )
 
 SHA_PINNED_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
-EXAMPLE_PLACEHOLDER_PIN_RE = re.compile(r"^[^@]+@<PINNED_40_CHAR_COMMIT_SHA>$")
+TRUSTED_ENGINE_USES_RE = re.compile(
+    rf"^{re.escape(TRUSTED_ENGINE_REPOSITORY)}/\.github/actions/engine@([0-9a-f]{{40}})$"
+)
+EXAMPLE_PLACEHOLDER_PIN_RE = re.compile(
+    rf"^{re.escape(TRUSTED_ENGINE_REPOSITORY)}/\.github/workflows/"
+    r"(?:claude-review-gate|claude-review-comment)\.yml@<PINNED_40_CHAR_COMMIT_SHA>$"
+)
 INLINE_EXPR_RE = re.compile(r"\$\{\{")
+VALID_MODEL = "claude-sonnet-4-5-20250929"
 
 
 def _load_yaml(path: Path) -> dict:
@@ -54,36 +88,52 @@ def _load_yaml(path: Path) -> dict:
         return json.loads(proc.stdout)
 
 
+def _non_comment_text(path: Path) -> str:
+    return "\n".join(
+        line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")
+    )
+
+
 class TestWorkflowSecurityAudit(unittest.TestCase):
     def test_all_yaml_and_json_files_parse_cleanly(self) -> None:
-        for wf in WORKFLOW_FILES:
-            parsed = _load_yaml(wf)
-            self.assertIsInstance(parsed, dict, f"{wf} must parse to a mapping")
+        for path in (*ALL_WORKFLOW_FILES, ENGINE_ACTION):
+            parsed = _load_yaml(path)
+            self.assertIsInstance(parsed, dict, f"{path} must parse to a mapping")
         ruleset = json.loads(RULESET_TEMPLATE.read_text(encoding="utf-8"))
         self.assertIsInstance(ruleset, dict)
 
-    def test_no_pull_request_target_or_secrets_inherit_or_merge_commands(self) -> None:
+    def test_no_untrusted_triggers_caller_trust_root_overrides_or_merge_commands(self) -> None:
         forbidden_tokens = (
             "pull_request_target",
             "secrets: inherit",
             "gh pr merge",
             "enablePullRequestAutoMerge",
             "write-all",
+            "github.workflow_ref",
+            "github.workflow_sha",
+            "gate_ref_override",
         )
-        for wf in WORKFLOW_FILES:
+        for wf in (*ALL_WORKFLOW_FILES, ENGINE_ACTION):
             data = _load_yaml(wf)
             on_block = data.get("on") or data.get("true") or data.get(True) or {}
             if isinstance(on_block, dict):
-                self.assertNotIn("pull_request_target", on_block, f"{wf.name} must not trigger on pull_request_target")
-            non_comment_lines = "\n".join(
-                line for line in wf.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")
-            )
+                self.assertNotIn(
+                    "pull_request_target",
+                    on_block,
+                    f"{wf.name} must not trigger on pull_request_target",
+                )
+            text = _non_comment_text(wf)
             for token in forbidden_tokens:
-                self.assertNotIn(token, non_comment_lines, f"Forbidden token {token!r} found in {wf.name}")
+                self.assertNotIn(token, text, f"Forbidden token {token!r} found in {wf.name}")
 
-    def test_top_level_permissions_empty_and_no_write_permissions_anywhere(self) -> None:
+    def test_reusable_workflows_never_checkout_caller_code(self) -> None:
+        for wf in (REUSABLE_WORKFLOW, COMMENT_WORKFLOW):
+            text = _non_comment_text(wf)
+            self.assertNotIn("actions/checkout", text, f"{wf.name} must never checkout caller code")
+
+    def test_permissions_minimal_read_only_core_and_isolated_comment_write(self) -> None:
         write_levels = {"write", "admin"}
-        for wf in WORKFLOW_FILES:
+        for wf in ALL_WORKFLOW_FILES:
             data = _load_yaml(wf)
             self.assertEqual(
                 data.get("permissions"),
@@ -97,15 +147,32 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                 self.assertIsInstance(
                     perms, dict, f"{wf.name} job {job_name!r} must declare explicit permissions"
                 )
-                for scope, level in perms.items():
-                    self.assertNotIn(
-                        str(level).lower(),
-                        write_levels,
-                        f"{wf.name} job {job_name!r} grants forbidden {scope}: {level}",
-                    )
+                if wf in READ_ONLY_WORKFLOW_FILES:
+                    for scope, level in perms.items():
+                        self.assertNotIn(
+                            str(level).lower(),
+                            write_levels,
+                            f"Read-only {wf.name} job {job_name!r} grants forbidden {scope}: {level}",
+                        )
+                else:
+                    # Comment workflow / optional comment caller: ONLY publish-comment may request
+                    # pull-requests: write, and ZERO other write scopes are allowed.
+                    if job_name == "publish-comment":
+                        self.assertEqual(
+                            perms,
+                            {"pull-requests": "write"},
+                            f"{wf.name} publish-comment must request ONLY pull-requests: write",
+                        )
+                    else:
+                        for scope, level in perms.items():
+                            self.assertNotIn(
+                                str(level).lower(),
+                                write_levels,
+                                f"{wf.name} non-comment job {job_name!r} grants forbidden {scope}: {level}",
+                            )
 
     def test_all_uses_pinned_and_checkout_hardened(self) -> None:
-        for wf in WORKFLOW_FILES:
+        for wf in ALL_WORKFLOW_FILES:
             is_example = wf.parent.name == "examples"
             data = _load_yaml(wf)
             for job_name, job in data.get("jobs", {}).items():
@@ -115,7 +182,7 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                         is_example and bool(EXAMPLE_PLACEHOLDER_PIN_RE.fullmatch(job_uses))
                     )
                     self.assertTrue(
-                        ok, f"{wf.name} job {job_name!r} uses unpinned ref {job_uses!r}"
+                        ok, f"{wf.name} job {job_name!r} uses unpinned/untrusted ref {job_uses!r}"
                     )
                 for step in job.get("steps", []):
                     uses = step.get("uses")
@@ -126,19 +193,11 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                         )
                         if uses.startswith("actions/checkout@"):
                             with_cfg = step.get("with", {})
-                            self.assertIs(
-                                with_cfg.get("persist-credentials"),
-                                False,
-                                f"{wf.name} job {job_name!r} checkout must set persist-credentials: false",
-                            )
-                            self.assertIs(
-                                with_cfg.get("submodules"),
-                                False,
-                                f"{wf.name} job {job_name!r} checkout must set submodules: false",
-                            )
+                            self.assertIs(with_cfg.get("persist-credentials"), False)
+                            self.assertIs(with_cfg.get("submodules"), False)
 
     def test_no_expression_interpolation_in_run_blocks(self) -> None:
-        for wf in WORKFLOW_FILES:
+        for wf in ALL_WORKFLOW_FILES:
             data = _load_yaml(wf)
             for job_name, job in data.get("jobs", {}).items():
                 for step in job.get("steps", []):
@@ -148,8 +207,86 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                             INLINE_EXPR_RE.search(run_cmd),
                             f"{wf.name} job {job_name!r} has unsafe ${{{{ }}}} inside run:",
                         )
+        action_data = _load_yaml(ENGINE_ACTION)
+        for step in action_data.get("runs", {}).get("steps", []):
+            run_cmd = step.get("run")
+            if isinstance(run_cmd, str):
+                self.assertIsNone(
+                    INLINE_EXPR_RE.search(run_cmd),
+                    "engine action.yml has unsafe ${{ }} inside run:",
+                )
 
-    def test_reusable_workflow_defaults_and_job_isolation(self) -> None:
+    def test_reusable_workflows_pin_verified_immutable_engine_sha_and_digest(self) -> None:
+        expected_digest = compute_engine_digest(REPO_ROOT / "src" / "claude_review_gate")
+        pinned_shas: set[str] = set()
+
+        for wf_path in (REUSABLE_WORKFLOW, COMMENT_WORKFLOW):
+            data = _load_yaml(wf_path)
+            for job_name, job in data["jobs"].items():
+                steps = job.get("steps", [])
+                self.assertEqual(len(steps), 1, f"{wf_path.name} job {job_name} should run single engine step")
+                step = steps[0]
+                uses = str(step.get("uses") or "")
+                m = TRUSTED_ENGINE_USES_RE.fullmatch(uses)
+                self.assertIsNotNone(
+                    m,
+                    f"{wf_path.name} job {job_name} must pin trusted engine action SHA, got {uses!r}",
+                )
+                assert m is not None
+                sha = m.group(1)
+                pinned_shas.add(sha)
+
+                with_cfg = step.get("with", {})
+                self.assertEqual(with_cfg.get("expected_engine_sha"), sha)
+                self.assertEqual(
+                    with_cfg.get("expected_engine_digest"),
+                    expected_digest,
+                    f"{wf_path.name} job {job_name} engine digest is out of sync with src/claude_review_gate",
+                )
+
+        # All reusable workflow jobs must pin the exact same single immutable engine SHA.
+        self.assertEqual(len(pinned_shas), 1, f"Inconsistent engine SHAs across workflows: {pinned_shas}")
+        engine_sha = next(iter(pinned_shas))
+
+        # Verify against git history when full history is present (non-shallow checkout).
+        git_dir = REPO_ROOT / ".git"
+        if git_dir.exists() and not (git_dir / "shallow").exists():
+            cat_proc = subprocess.run(
+                ["git", "cat-file", "-t", engine_sha],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                cat_proc.returncode,
+                0,
+                f"Pinned engine SHA {engine_sha} does not exist in local git history",
+            )
+            self.assertEqual(cat_proc.stdout.strip(), "commit")
+
+            diff_proc = subprocess.run(
+                [
+                    "git",
+                    "diff",
+                    "--name-only",
+                    engine_sha,
+                    "HEAD",
+                    "--",
+                    "src/claude_review_gate",
+                    ".github/actions/engine",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                diff_proc.stdout.strip(),
+                "",
+                f"Engine files changed since pinned commit {engine_sha}: {diff_proc.stdout}",
+            )
+
+    def test_reusable_workflow_defaults_explicit_model_and_secret_isolation(self) -> None:
         wf = _load_yaml(REUSABLE_WORKFLOW)
         on_block = wf.get("on") or wf.get("true") or wf.get(True)
         inputs = on_block["workflow_call"]["inputs"]
@@ -157,10 +294,14 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         self.assertEqual(inputs["opt_in_mode"]["default"], "label")
         self.assertEqual(inputs["opt_in_label"]["default"], "claude-review")
         self.assertEqual(inputs["provider"]["default"], "none")
+        # Require explicit model (no hardcoded Claude model default).
+        self.assertEqual(inputs["model"]["default"], "")
         self.assertEqual(inputs["allowed_associations"]["default"], "OWNER,MEMBER,COLLABORATOR")
         self.assertIs(inputs["allow_draft"]["default"], False)
+        self.assertNotIn("gate_ref_override", inputs)
 
         jobs = wf["jobs"]
+        self.assertEqual(jobs["preflight"]["permissions"], {})
         self.assertEqual(jobs["gate"]["permissions"], {})
         self.assertEqual(jobs["gate"]["if"], "always()")
 
@@ -168,105 +309,321 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         self.assertNotIn("secrets.", json.dumps(jobs["preflight"]))
         self.assertNotIn("secrets.", json.dumps(jobs["gate"]))
 
-        # Review must gate on preflight eligibility and guard API key on provider == 'anthropic'.
+        # Review must gate on preflight eligibility and expose API key only for provider == 'anthropic'.
         self.assertEqual(jobs["review"]["if"], "needs.preflight.outputs.eligible == 'true'")
-        review_env = jobs["review"]["steps"][-1]["env"]
+        review_env = jobs["review"]["steps"][0]["env"]
         self.assertIn("inputs.provider == 'anthropic'", review_env["ANTHROPIC_API_KEY"])
 
-        # Reusable workflow checkouts must only target resolved trusted gate repo/sha.
-        for jname in ("preflight", "review"):
-            checkout_steps = [
-                s
-                for s in jobs[jname]["steps"]
-                if str(s.get("uses", "")).startswith("actions/checkout@")
-            ]
-            self.assertEqual(len(checkout_steps), 1)
-            with_cfg = checkout_steps[0]["with"]
-            self.assertEqual(with_cfg["repository"], "${{ steps.resolve.outputs.gate_repo }}")
-            self.assertEqual(with_cfg["ref"], "${{ steps.resolve.outputs.gate_sha }}")
+        # Gate must pass configured provider and review provider/model to block mock/disabled greenlights.
+        gate_env = jobs["gate"]["steps"][0]["env"]
+        self.assertEqual(gate_env["CLAUDE_GATE_PROVIDER"], "${{ inputs.provider }}")
+        self.assertEqual(gate_env["REVIEW_PROVIDER"], "${{ needs.review.outputs.provider }}")
+        self.assertEqual(gate_env["REVIEW_MODEL"], "${{ needs.review.outputs.model }}")
 
-    def test_inline_gate_script_matches_policy_evaluate_gate(self) -> None:
-        wf = _load_yaml(REUSABLE_WORKFLOW)
-        run_block = wf["jobs"]["gate"]["steps"][0]["run"]
-        match = re.search(r"python3 - <<'PY'\n(.*?)\nPY", run_block, re.DOTALL)
-        self.assertIsNotNone(match, "Could not extract inline gate Python script")
-        script_code = match.group(1)
+        # Separate comment workflow must default publish_comment=false and declare ZERO secrets.
+        cwf = _load_yaml(COMMENT_WORKFLOW)
+        c_on = cwf.get("on") or cwf.get("true") or cwf.get(True)
+        self.assertIs(c_on["workflow_call"]["inputs"]["publish_comment"]["default"], False)
+        self.assertNotIn("secrets", c_on["workflow_call"])
+        self.assertNotIn("secrets.", json.dumps(cwf["jobs"]))
 
-        head = "a" * 40
-        other = "b" * 40
-        cases = [
-            ("enforce", "success", "true", "ELIGIBLE", head, "success", "PASS", "APPROVED", head, "true", "0"),
-            ("enforce", "success", "true", "ELIGIBLE", head, "success", "FAIL", "PROVIDER_DISABLED", "", "false", "0"),
-            ("enforce", "success", "true", "ELIGIBLE", head, "success", "PASS", "APPROVED", other, "true", "0"),
-            ("enforce", "success", "true", "ELIGIBLE", head, "skipped", "", "", "", "false", "0"),
-            ("enforce", "success", "true", "ELIGIBLE", head, "success", "PASS", "APPROVED", head, "true", "2"),
-            ("report-only", "success", "true", "ELIGIBLE", head, "success", "FAIL", "PROVIDER_DISABLED", "", "false", "0"),
-            ("invalid-mode", "success", "true", "ELIGIBLE", head, "success", "PASS", "APPROVED", head, "true", "0"),
-        ]
+    def test_ruleset_preserves_human_reviews_and_protected_native_auto_merge(self) -> None:
+        ruleset = json.loads(RULESET_TEMPLATE.read_text(encoding="utf-8"))
+        rules_by_type = {r["type"]: r for r in ruleset["rules"]}
+        pr_params = rules_by_type["pull_request"]["parameters"]
+        self.assertGreaterEqual(pr_params["required_approving_review_count"], 1)
+        self.assertIs(pr_params["dismiss_stale_reviews_on_push"], True)
+        self.assertIs(pr_params["require_code_owner_review"], True)
+        self.assertIs(pr_params["require_last_push_approval"], True)
+        self.assertIs(pr_params["required_review_thread_resolution"], True)
 
+        checks_params = rules_by_type["required_status_checks"]["parameters"]
+        self.assertIs(checks_params["strict_required_status_checks_policy"], True)
+        contexts = {item["context"] for item in checks_params["required_status_checks"]}
+        self.assertIn("ci", contexts)
+        self.assertIn("claude-review / gate", contexts)
+
+    def test_jactionlint_validates_all_workflows_action_and_examples_when_available(self) -> None:
+        jactionlint_bin = shutil.which("jactionlint")
+        if not jactionlint_bin:
+            self.skipTest("jactionlint not installed on PATH")
+
+        proc = subprocess.run(
+            [jactionlint_bin, "--strict-exit"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"jactionlint failed:\n{proc.stdout}\n{proc.stderr}")
+
+        # Validate examples by substituting the placeholder with a real 40-char SHA in a temp copy.
+        sample_sha = "a" * 40
         with tempfile.TemporaryDirectory() as tmp:
-            script_path = Path(tmp) / "gate_inline.py"
-            script_path.write_text(script_code, encoding="utf-8")
-
-            for idx, case in enumerate(cases):
-                (
-                    mode,
-                    pf_res,
-                    pf_elig,
-                    pf_code,
-                    exp_sha,
-                    rev_res,
-                    rev_verdict,
-                    rev_code,
-                    rev_sha,
-                    exact_ver,
-                    blk_cnt,
-                ) = case
-
-                expected = evaluate_gate(
-                    mode=mode,
-                    preflight_result=pf_res,
-                    preflight_eligible=(pf_elig == "true"),
-                    preflight_reason_code=pf_code,
-                    expected_head_sha=exp_sha,
-                    review_result=rev_res,
-                    review_verdict=rev_verdict,
-                    review_reason_code=rev_code,
-                    reviewed_head_sha=rev_sha,
-                    exact_head_verified=(exact_ver == "true"),
-                    blocking_count=int(blk_cnt),
+            wf_dir = Path(tmp) / ".github" / "workflows"
+            wf_dir.mkdir(parents=True)
+            targets: list[str] = []
+            for example in (EXAMPLE_REPORT_ONLY, EXAMPLE_ENFORCED, EXAMPLE_WITH_COMMENT):
+                dst = wf_dir / example.name
+                dst.write_text(
+                    example.read_text(encoding="utf-8").replace("<PINNED_40_CHAR_COMMIT_SHA>", sample_sha),
+                    encoding="utf-8",
                 )
+                targets.append(str(dst))
+            ex_proc = subprocess.run(
+                [jactionlint_bin, "--strict-exit", *targets],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                ex_proc.returncode,
+                0,
+                f"jactionlint failed on examples:\n{ex_proc.stdout}\n{ex_proc.stderr}",
+            )
 
-                out_file = Path(tmp) / f"out_{idx}.txt"
-                summary_file = Path(tmp) / f"sum_{idx}.md"
-                env = os.environ.copy()
-                env.update(
+
+class TestWorkflowPathsEndToEnd(unittest.TestCase):
+    """Simulate full reusable workflow job graphs (preflight -> review -> gate -> comment) offline."""
+
+    def setUp(self) -> None:
+        self.same_repo_event = json.loads(
+            (FIXTURES_DIR / "pr_same_repo_opted_in.json").read_text(encoding="utf-8")
+        )
+        self.fork_event = json.loads(
+            (FIXTURES_DIR / "pr_fork_untrusted.json").read_text(encoding="utf-8")
+        )
+        self.compare_diff = json.loads(
+            (FIXTURES_DIR / "sample_compare_diff.json").read_text(encoding="utf-8")
+        )
+
+    def _gh_opener(self, pr_obj: dict):
+        def _open(req, timeout):
+            assert req.get_method() == "GET"
+            if "/pulls/" in req.full_url:
+                return 200, json.dumps(pr_obj).encode("utf-8")
+            if "/compare/" in req.full_url:
+                return 200, json.dumps(self.compare_diff).encode("utf-8")
+            raise AssertionError(req.full_url)
+
+        return _open
+
+    def test_workflow_path_enforced_pass_and_optional_deduped_comment(self) -> None:
+        pr_obj = self.same_repo_event["pull_request"]
+        head_sha = pr_obj["head"]["sha"]
+        cfg = GateConfig(mode="enforce", provider="anthropic", model=VALID_MODEL)
+
+        # 1. preflight
+        pf, _ = run_preflight(
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.same_repo_event,
+            config=cfg,
+        )
+        self.assertTrue(pf.eligible)
+
+        # 2. review (offline Anthropic response with verified low-severity evidence)
+        def _anthropic_ok(req, timeout):
+            body = {
+                "stop_reason": "end_turn",
+                "content": [
                     {
-                        "CLAUDE_GATE_MODE": mode,
-                        "PREFLIGHT_RESULT": pf_res,
-                        "PREFLIGHT_ELIGIBLE": pf_elig,
-                        "PREFLIGHT_REASON_CODE": pf_code,
-                        "EXPECTED_HEAD_SHA": exp_sha,
-                        "REVIEW_RESULT": rev_res,
-                        "REVIEW_VERDICT": rev_verdict,
-                        "REVIEW_REASON_CODE": rev_code,
-                        "REVIEWED_HEAD_SHA": rev_sha,
-                        "EXACT_HEAD_VERIFIED": exact_ver,
-                        "BLOCKING_COUNT": blk_cnt,
-                        "GITHUB_OUTPUT": str(out_file),
-                        "GITHUB_STEP_SUMMARY": str(summary_file),
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "schema_version": "1.0",
+                                "defensive_review_only": True,
+                                "reviewed_head_sha": head_sha,
+                                "verdict": "PASS",
+                                "summary": "Validation bounds look safe.",
+                                "findings": [
+                                    {
+                                        "severity": "low",
+                                        "category": "maintainability",
+                                        "file": "src/parser.py",
+                                        "line": 12,
+                                        "side": "RIGHT",
+                                        "title": "Include numeric range in error",
+                                        "evidence": 'raise ValueError("out of range")',
+                                        "description": "Error string could show range.",
+                                        "recommendation": "Include 0..1000 in ValueError message.",
+                                    }
+                                ],
+                            }
+                        ),
                     }
-                )
-                proc = subprocess.run(["python3", str(script_path)], env=env, capture_output=True, text=True)
-                self.assertEqual(proc.returncode, expected.exit_code, f"Case {idx} exit mismatch: {proc.stdout}")
+                ],
+            }
+            return 200, json.dumps(body).encode("utf-8")
 
-                parsed_out = dict(
-                    line.split("=", 1)
-                    for line in out_file.read_text(encoding="utf-8").strip().splitlines()
+        verdict = run_review(
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.same_repo_event,
+            config=cfg,
+            github_client=GitHubReadOnlyClient("ghs_ro", opener=self._gh_opener(pr_obj)),
+            provider=AnthropicProvider(api_key="sk-ant-offline", opener=_anthropic_ok),
+        )
+        self.assertEqual(verdict.verdict, "PASS")
+        rev_b64 = build_review_comment_payload_b64(
+            verdict, expected_head_sha=head_sha, enforcement_mode=cfg.mode
+        )
+
+        # 3. gate
+        dec = run_gate(
+            mode=cfg.mode,
+            configured_provider=cfg.provider,
+            preflight_result="success",
+            preflight_eligible=pf.eligible,
+            preflight_reason_code=pf.reason_code,
+            expected_head_sha=pf.head_sha,
+            review_result="success",
+            review_verdict=verdict.verdict,
+            review_reason_code=verdict.reason_code,
+            reviewed_head_sha=verdict.reviewed_head_sha,
+            exact_head_verified=verdict.exact_head_verified,
+            blocking_count=verdict.blocking_count,
+            review_provider=verdict.provider,
+            review_model=verdict.model,
+        )
+        self.assertTrue(dec.gate_passed)
+        self.assertEqual(dec.exit_code, 0)
+        final_b64 = finalize_gate_comment_payload_b64(
+            decision=dec,
+            preflight_eligible=pf.eligible,
+            repository="acme/widget",
+            pr_number=42,
+            review_comment_payload_b64=rev_b64,
+        )
+        self.assertTrue(final_b64)
+
+        # 4. separate optional comment publisher
+        stored_comments: list[dict] = []
+
+        def _comment_opener(req, timeout):
+            method = req.get_method()
+            if method == "GET" and "/pulls/" in req.full_url:
+                return 200, json.dumps(pr_obj).encode("utf-8")
+            if method == "GET" and "/comments" in req.full_url:
+                return 200, json.dumps(stored_comments).encode("utf-8")
+            if method == "POST" and "/comments" in req.full_url:
+                body = json.loads(req.data.decode("utf-8"))["body"]
+                stored_comments.append(
+                    {"id": 501, "body": body, "user": {"login": "github-actions[bot]", "type": "Bot"}}
                 )
-                self.assertEqual(parsed_out["verdict"], expected.verdict)
-                self.assertEqual(parsed_out["reason_code"], expected.reason_code)
-                self.assertEqual(parsed_out["gate_passed"], "true" if expected.gate_passed else "false")
+                return 201, json.dumps({"id": 501}).encode("utf-8")
+            raise AssertionError(f"{method} {req.full_url}")
+
+        pub = run_publish_comment(
+            publish_enabled=True,
+            comment_payload_b64=final_b64,
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.same_repo_event,
+            trust_config=cfg,
+            comment_client=GitHubCommentClient("ghs_cmt", opener=_comment_opener),
+        )
+        self.assertEqual(pub.action, "created")
+        self.assertEqual(pub.comment_id, 501)
+
+    def test_workflow_path_fork_pr_skips_review_and_emits_no_comment_payload(self) -> None:
+        cfg = GateConfig(mode="enforce", provider="anthropic", model=VALID_MODEL)
+        pf, _ = run_preflight(
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.fork_event,
+            config=cfg,
+        )
+        self.assertFalse(pf.eligible)
+        self.assertEqual(pf.reason_code, "UNTRUSTED_FORK_PR")
+
+        dec = run_gate(
+            mode=cfg.mode,
+            configured_provider=cfg.provider,
+            preflight_result="success",
+            preflight_eligible=pf.eligible,
+            preflight_reason_code=pf.reason_code,
+            expected_head_sha=pf.head_sha,
+            review_result="skipped",
+            review_verdict="",
+            review_reason_code="",
+            reviewed_head_sha="",
+            exact_head_verified=False,
+        )
+        self.assertEqual(dec.verdict, "FAIL")
+        self.assertEqual(dec.reason_code, "UNTRUSTED_FORK_PR")
+        self.assertEqual(dec.exit_code, 1)
+
+        final_b64 = finalize_gate_comment_payload_b64(
+            decision=dec,
+            preflight_eligible=pf.eligible,
+            repository="acme/widget",
+            pr_number=99,
+            review_comment_payload_b64="",
+        )
+        self.assertEqual(final_b64, "")
+
+    def test_workflow_path_cli_rejects_mock_and_missing_model_in_enforce(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            event_file = tmp_path / "event.json"
+            event_file.write_text(json.dumps(self.same_repo_event), encoding="utf-8")
+
+            for provider, model, expected_reason in (
+                ("mock", "", "MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE"),
+                ("anthropic", "", "MODEL_REQUIRED"),
+            ):
+                pf_out = tmp_path / f"pf_{provider}.txt"
+                gate_out = tmp_path / f"gate_{provider}.txt"
+                summary = tmp_path / f"sum_{provider}.md"
+
+                pf_env = {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_REPOSITORY": "acme/widget",
+                    "GITHUB_EVENT_PATH": str(event_file),
+                    "GITHUB_OUTPUT": str(pf_out),
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                    "CLAUDE_GATE_MODE": "enforce",
+                    "CLAUDE_GATE_PROVIDER": provider,
+                    "CLAUDE_GATE_MODEL": model,
+                }
+                with mock.patch.dict(os.environ, pf_env, clear=False):
+                    self.assertEqual(cli_main(["preflight"]), 1)
+
+                pf_kv = dict(
+                    line.split("=", 1) for line in pf_out.read_text(encoding="utf-8").splitlines()
+                )
+                self.assertEqual(pf_kv["eligible"], "false")
+                self.assertEqual(pf_kv["reason_code"], expected_reason)
+
+                gate_env = {
+                    "GITHUB_OUTPUT": str(gate_out),
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                    "CLAUDE_GATE_MODE": "enforce",
+                    "CLAUDE_GATE_PROVIDER": provider,
+                    "PR_REPOSITORY": pf_kv["repository"],
+                    "PR_NUMBER": pf_kv["pr_number"],
+                    "PREFLIGHT_RESULT": "failure",
+                    "PREFLIGHT_ELIGIBLE": pf_kv["eligible"],
+                    "PREFLIGHT_REASON_CODE": pf_kv["reason_code"],
+                    "EXPECTED_HEAD_SHA": pf_kv["head_sha"],
+                    "REVIEW_RESULT": "skipped",
+                    "REVIEW_VERDICT": "",
+                    "REVIEW_REASON_CODE": "",
+                    "REVIEWED_HEAD_SHA": "",
+                    "EXACT_HEAD_VERIFIED": "false",
+                    "BLOCKING_COUNT": "0",
+                    "REVIEW_PROVIDER": "",
+                    "REVIEW_MODEL": "",
+                    "REVIEW_COMMENT_PAYLOAD_B64": "",
+                }
+                with mock.patch.dict(os.environ, gate_env, clear=False):
+                    self.assertEqual(cli_main(["gate"]), 1)
+
+                gate_kv = dict(
+                    line.split("=", 1) for line in gate_out.read_text(encoding="utf-8").splitlines()
+                )
+                self.assertEqual(gate_kv["verdict"], "FAIL")
+                self.assertEqual(gate_kv["gate_passed"], "false")
+                self.assertEqual(gate_kv["reason_code"], expected_reason)
 
 
 if __name__ == "__main__":

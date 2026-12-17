@@ -2,9 +2,10 @@ name: Claude Review (Report-Only Opt-In)
 
 # Safe default rollout caller:
 # - Triggers strictly on 'pull_request' (never 'pull_request_target')
+# - Re-reviews automatically on every push ('synchronize') and cancels stale runs
 # - Runs in 'report-only' mode so it never blocks merges while validating behavior
 # - Requires trusted same-repo opt-in label ('claude-review')
-# - Defaults to provider: 'none' (offline fail-closed dry run) until verified
+# - Defaults to provider: 'none' (offline fail-closed dry run) with zero write permissions
 
 on:
   pull_request:
@@ -24,21 +25,22 @@ permissions: {}
 jobs:
   claude-review:
     name: claude-review
-    # Pin to an immutable 40-char commit SHA of the trusted gate repository.
+    # Pin to an immutable 40-char commit SHA of alliecatowo/claude-review-gate.
     # Never reference a mutable branch or tag such as @main or @v1.
-    uses: <OWNER>/claude-review-gate/.github/workflows/claude-review-gate.yml@<PINNED_40_CHAR_COMMIT_SHA>
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@<PINNED_40_CHAR_COMMIT_SHA>
     permissions:
-      contents: read
-      pull-requests: read
+      contents: read # Required for read-only compare diff fetches
+      pull-requests: read # Required for read-only PR metadata and exact-head verification
     with:
       mode: "report-only"
       opt_in_mode: "label"
       opt_in_label: "claude-review"
-      # Keep provider: 'none' during offline/dry-run validation.
-      # After verification, switch provider to 'anthropic' and uncomment the
-      # explicit secret block below (never use 'secrets: inherit').
+      # Keep provider: 'none' and model: '' during offline/dry-run validation.
+      # When enabling live Claude reviews, set provider: 'anthropic', specify an
+      # explicit pinned Claude model ID (e.g. 'claude-sonnet-4-5-20250929'), and
+      # uncomment the explicit secret block below (never use 'secrets: inherit').
       provider: "none"
-      model: "claude-sonnet-4-20250514"
+      model: ""
       max_diff_bytes: 120000
       max_files: 40
       allowed_associations: "OWNER,MEMBER,COLLABORATOR"

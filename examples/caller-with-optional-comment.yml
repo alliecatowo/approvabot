@@ -1,0 +1,60 @@
+name: Claude Review Gate with Optional Deduped Summary Comment
+
+# Demonstrates privilege separation between read-only review and optional comment publishing:
+# - 'claude-review' stays strictly read-only (contents: read, pull-requests: read) and is the
+#   only job that can receive ANTHROPIC_API_KEY when provider: 'anthropic' is enabled.
+# - 'publish-comment' runs separately with ZERO provider secrets, minimal 'pull-requests: write',
+#   and only creates or updates a single deduplicated summary comment when safe (same-repo,
+#   trusted author, open PR, exact current head SHA). Never approves or merges PRs.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - ready_for_review
+
+concurrency:
+  group: claude-review-comment-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  claude-review:
+    name: claude-review
+    # Pin to an immutable 40-char commit SHA of alliecatowo/claude-review-gate.
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@<PINNED_40_CHAR_COMMIT_SHA>
+    permissions:
+      contents: read # Required for read-only compare diff fetches
+      pull-requests: read # Required for read-only PR metadata and exact-head verification
+    with:
+      mode: "report-only"
+      opt_in_mode: "label"
+      opt_in_label: "claude-review"
+      provider: "none"
+      model: ""
+      max_diff_bytes: 120000
+      max_files: 40
+      allowed_associations: "OWNER,MEMBER,COLLABORATOR"
+      allow_draft: false
+    # secrets:
+    #   ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  publish-comment:
+    name: publish-comment
+    needs: claude-review
+    if: always() && !cancelled() && needs.claude-review.outputs.comment_payload_b64 != ''
+    # Pin to the same immutable 40-char commit SHA of alliecatowo/claude-review-gate.
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-comment.yml@<PINNED_40_CHAR_COMMIT_SHA>
+    permissions:
+      pull-requests: write # Required strictly to create or update the single deduplicated PR summary comment
+    with:
+      publish_comment: true
+      comment_payload_b64: ${{ needs.claude-review.outputs.comment_payload_b64 }}
+      opt_in_mode: "label"
+      opt_in_label: "claude-review"
+      allowed_associations: "OWNER,MEMBER,COLLABORATOR"
+      allow_draft: false
