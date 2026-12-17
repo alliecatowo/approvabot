@@ -1,0 +1,235 @@
+name: claude-oauth-pilot-advisory
+
+# Isolated, disabled-by-default personal advisory pilot workflow for the
+# unmodified official Claude Code CLI using subscription OAuth.
+#
+# Safety invariants (zero reuse of any legacy workflow):
+# - Triggers strictly on 'pull_request' (never 'workflow_dispatch' or 'pull_request_target').
+# - Never checks out caller or PR code; checks out only the pinned trusted pilot
+#   source directories into '_trusted_pilot' with persist-credentials: false and
+#   submodules: false.
+# - Strictly read-only across all three separated jobs (zero write scopes, zero
+#   OIDC/id-token permissions, zero 'secrets: inherit', zero PR comments, zero
+#   approvals, and zero auto-merge).
+# - Disabled by default (CLAUDE_OAUTH_PILOT_ENABLED: "false", provider: "none")
+#   and non-enforcing (enforcement_capable=False) even when enabled.
+# - Distinct job names ('claude-oauth-pilot-preflight', 'claude-oauth-pilot-review',
+#   'claude-oauth-pilot-report') never collide with ordinary CI,
+#   'claude-review-advisory / report', or 'claude-review / gate'.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - ready_for_review
+
+concurrency:
+  group: claude-oauth-pilot-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  # Keep disabled by default until running an explicit single-repo,
+  # single-synthetic-PR advisory pilot. See docs/claude-code-oauth-pilot.md.
+  CLAUDE_OAUTH_PILOT_ENABLED: "false"
+  CLAUDE_GATE_MODE: "report-only"
+  CLAUDE_GATE_PROVIDER: "none"
+  CLAUDE_GATE_MODEL: ""
+  CLAUDE_GATE_OPT_IN_MODE: "label"
+  CLAUDE_GATE_OPT_IN_LABEL: "claude-review-oauth-pilot"
+  CLAUDE_GATE_ALLOW_DRAFT: "false"
+  CLAUDE_GATE_ALLOWED_ASSOCIATIONS: "OWNER"
+  CLAUDE_GATE_MAX_DIFF_BYTES: "120000"
+  CLAUDE_GATE_MAX_FILES: "40"
+
+jobs:
+  preflight:
+    name: claude-oauth-pilot-preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Sparse-checkout pinned trusted pilot source only (never caller/PR code)
+    outputs:
+      eligible: ${{ steps.eval.outputs.eligible }}
+      reason_code: ${{ steps.eval.outputs.reason_code }}
+      head_sha: ${{ steps.eval.outputs.head_sha }}
+      base_sha: ${{ steps.eval.outputs.base_sha }}
+    steps:
+      - name: Checkout trusted pilot source only (never caller or PR code)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: alliecatowo/claude-review-gate
+          # Replace with the immutable 40-char commit SHA of the reviewed pilot commit.
+          # Never reference a mutable branch or tag (such as main or v1).
+          # If alliecatowo/claude-review-gate is private and this workflow runs in a
+          # separate repository, supply a dedicated read-only checkout token here.
+          ref: REPLACE_WITH_PINNED_40_CHAR_PILOT_COMMIT_SHA
+          path: _trusted_pilot
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            src/claude_review_gate
+            src/claude_review_gate_oauth_pilot
+
+      - name: Evaluate pilot preflight trust, config, and opt-in policy
+        id: eval
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import pathlib
+          import sys
+
+          src_dir = pathlib.Path("_trusted_pilot/src").resolve()
+          sys.path.insert(0, str(src_dir))
+          from claude_review_gate_oauth_pilot.cli import main
+
+          raise SystemExit(main(["preflight"]))
+          PY
+
+  review:
+    name: claude-oauth-pilot-review
+    needs: preflight
+    if: needs.preflight.outputs.eligible == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Sparse-checkout pinned trusted pilot source and read-only compare diff API
+      pull-requests: read # Read-only PR metadata and pre/post exact head+base SHA verification
+    outputs:
+      verdict: ${{ steps.run.outputs.verdict }}
+      reason_code: ${{ steps.run.outputs.reason_code }}
+      reviewed_head_sha: ${{ steps.run.outputs.reviewed_head_sha }}
+      reviewed_base_sha: ${{ steps.run.outputs.reviewed_base_sha }}
+      exact_head_verified: ${{ steps.run.outputs.exact_head_verified }}
+      blocking_count: ${{ steps.run.outputs.blocking_count }}
+      provider: ${{ steps.run.outputs.provider }}
+      model: ${{ steps.run.outputs.model }}
+    steps:
+      - name: Checkout trusted pilot source only (never caller or PR code)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: alliecatowo/claude-review-gate
+          # Replace with the same immutable 40-char commit SHA used in preflight.
+          ref: REPLACE_WITH_PINNED_40_CHAR_PILOT_COMMIT_SHA
+          path: _trusted_pilot
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            src/claude_review_gate
+            src/claude_review_gate_oauth_pilot
+
+      - name: Verify user-owned Claude Code CLI binary outside GITHUB_WORKSPACE
+        shell: bash
+        env:
+          # Point to an explicit, checksum-verified unmodified official Claude Code
+          # CLI binary installed outside GITHUB_WORKSPACE (e.g. /usr/local/bin/claude).
+          # Never install or execute a claude binary inside GITHUB_WORKSPACE, and
+          # never pass any OAuth token on CLI argv.
+          CLAUDE_OAUTH_CLI_PATH: "/usr/local/bin/claude"
+        run: |
+          set -euo pipefail
+          if [ "${CLAUDE_OAUTH_PILOT_ENABLED:-false}" != "true" ] || [ "${CLAUDE_GATE_PROVIDER:-none}" != "claude-oauth-cli" ]; then
+            echo "OAuth CLI pilot is disabled; skipping binary verification."
+            exit 0
+          fi
+
+          # Before enabling live pilot runs, add your pinned, checksum-verified
+          # installation of the unmodified official Claude Code CLI binary to
+          # /usr/local/bin/claude (outside GITHUB_WORKSPACE) instead of unpinned
+          # curl | bash scripts.
+          if [ ! -f "${CLAUDE_OAUTH_CLI_PATH}" ] || [ ! -x "${CLAUDE_OAUTH_CLI_PATH}" ]; then
+            echo "Expected executable Claude Code CLI file at ${CLAUDE_OAUTH_CLI_PATH}" >&2
+            exit 1
+          fi
+
+          resolved_bin="$(realpath "${CLAUDE_OAUTH_CLI_PATH}")"
+          resolved_parent="$(realpath "$(dirname "${CLAUDE_OAUTH_CLI_PATH}")")"
+          resolved_ws="$(realpath "${GITHUB_WORKSPACE}")"
+          for candidate in "${resolved_bin}" "${resolved_parent}"; do
+            case "${candidate}" in
+              "${resolved_ws}"|"${resolved_ws}"/*)
+                echo "Refusing Claude Code CLI binary inside GITHUB_WORKSPACE" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+      - name: Run read-only advisory review against immutable compare diff
+        id: run
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Explicit binary path outside GITHUB_WORKSPACE (verified by provider.py).
+          CLAUDE_OAUTH_CLI_PATH: "/usr/local/bin/claude"
+          # Uncomment ONLY when enabling the single-repo, single-synthetic-PR pilot
+          # with CLAUDE_OAUTH_PILOT_ENABLED="true", CLAUDE_GATE_PROVIDER="claude-oauth-cli",
+          # and an explicit pinned CLAUDE_GATE_MODEL. Use the dedicated secret name
+          # below (never reuse legacy secrets.CLAUDE_CODE_OAUTH_TOKEN or secrets: inherit).
+          # CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_PILOT_TOKEN }}
+        run: |
+          python3 -I - <<'PY'
+          import pathlib
+          import sys
+
+          src_dir = pathlib.Path("_trusted_pilot/src").resolve()
+          sys.path.insert(0, str(src_dir))
+          from claude_review_gate_oauth_pilot.cli import main
+
+          raise SystemExit(main(["review"]))
+          PY
+
+  report:
+    name: claude-oauth-pilot-report
+    needs: [preflight, review]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Sparse-checkout pinned trusted pilot source only (never caller/PR code)
+    steps:
+      - name: Checkout trusted pilot source only (never caller or PR code)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: alliecatowo/claude-review-gate
+          # Replace with the same immutable 40-char commit SHA used in preflight and review.
+          ref: REPLACE_WITH_PINNED_40_CHAR_PILOT_COMMIT_SHA
+          path: _trusted_pilot
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            src/claude_review_gate
+            src/claude_review_gate_oauth_pilot
+
+      - name: Evaluate advisory-only exact-head pilot report
+        id: decide
+        shell: bash
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PREFLIGHT_ELIGIBLE: ${{ needs.preflight.outputs.eligible }}
+          PREFLIGHT_REASON_CODE: ${{ needs.preflight.outputs.reason_code }}
+          EXPECTED_HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+          EXPECTED_BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          REVIEW_VERDICT: ${{ needs.review.outputs.verdict }}
+          REVIEW_REASON_CODE: ${{ needs.review.outputs.reason_code }}
+          REVIEWED_HEAD_SHA: ${{ needs.review.outputs.reviewed_head_sha }}
+          REVIEWED_BASE_SHA: ${{ needs.review.outputs.reviewed_base_sha }}
+          EXACT_HEAD_VERIFIED: ${{ needs.review.outputs.exact_head_verified }}
+          BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
+          REVIEW_PROVIDER: ${{ needs.review.outputs.provider }}
+          REVIEW_MODEL: ${{ needs.review.outputs.model }}
+        run: |
+          python3 -I - <<'PY'
+          import pathlib
+          import sys
+
+          src_dir = pathlib.Path("_trusted_pilot/src").resolve()
+          sys.path.insert(0, str(src_dir))
+          from claude_review_gate_oauth_pilot.cli import main
+
+          raise SystemExit(main(["gate"]))
+          PY
