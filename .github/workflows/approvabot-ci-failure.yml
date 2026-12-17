@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  note:
+  policy:
     if: >-
       github.run_attempt == 1 && github.ref == 'refs/heads/main' &&
       github.repository == 'alliecatowo/claude-review-gate-action' && github.repository_id == '1500995642' &&
@@ -30,6 +30,19 @@ jobs:
       github.event.workflow_run.pull_requests[0].base.sha == github.sha &&
       github.event.workflow_run.pull_requests[0].head.sha == github.event.workflow_run.head_sha &&
       !github.event.workflow_run.pull_requests[1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    outputs:
+      mode: ${{ steps.policy.outputs.mode }}
+    steps:
+      - id: policy
+        name: Read the failure note policy from this base workflow
+        run: printf 'mode=%s\n' "$FAILURE_NOTES" >> "$GITHUB_OUTPUT"
+
+  note:
+    needs: policy
+    if: needs.policy.result == 'success' && needs.policy.outputs.mode == 'after_ci'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:

@@ -124,6 +124,11 @@ class FailureNoteTest(unittest.TestCase):
     def test_disabled_base_and_no_review_or_merge_permissions(self):
         source = (ADAPTER.parent / "workflows/approvabot-ci-failure.yml").read_text()
         self.assertIn("FAILURE_NOTES: 'off'", source)
+        gate, note = source.split("\n  note:\n")
+        self.assertIn("    permissions: {}", gate)
+        self.assertNotIn(": write", gate)
+        self.assertIn("    needs: policy", note)
+        self.assertIn("if: needs.policy.result == 'success' && needs.policy.outputs.mode == 'after_ci'", note)
         self.assertEqual(source.count("if: env.FAILURE_NOTES == 'after_ci'"), 3)
         self.assertIn("github.event.workflow_run.conclusion == 'failure'", source)
         self.assertIn("ref: ${{ github.workflow_sha }}", source)
