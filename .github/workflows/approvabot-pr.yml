@@ -61,6 +61,7 @@ jobs:
           PR: ${{ github.event.workflow_run.pull_requests[0].number }}
           HEAD_SHA: ${{ github.event.workflow_run.pull_requests[0].head.sha }}
           BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
           READ_TOKEN: ${{ github.token }}
           TRUSTED_ID: ${{ vars.WIF_REPOSITORY_ID }}
           RULE: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -117,6 +118,40 @@ jobs:
                   raise ValueError()
 
 
+          class Unattachable(Exception):
+              """GitHub refused a review because a line comment did not resolve."""
+
+
+          def unique(pairs):
+              require(len(dict(pairs)) == len(pairs))
+              return dict(pairs)
+
+
+          def load(raw, pr, head, base):
+              """Recheck the whole report. It carries model text and is never trusted as Markdown."""
+              require(0 < len(raw) <= 64000)
+              review = json.loads(base64.b64decode(raw, validate=True).decode(), object_pairs_hook=unique)
+              require(set(review) == {"v", "pr", "head", "base", "body", "fallback", "comments"})
+              require([review["v"], str(review["pr"]), review["head"], review["base"]] == [1, pr, head, base])
+              for text in (review["body"], review["fallback"]):
+                  require(type(text) is str and len(text.encode()) <= 16000 and head in text and "<!--" not in text)
+              comments = review["comments"]
+              require(type(comments) is list and len(comments) <= 10)
+              for item in comments:
+                  require(set(item) == {"id", "path", "line", "side", "body"})
+                  name, text = item["path"], item["body"]
+                  require(re.fullmatch("[0-9a-f]{16}", item["id"]))
+                  require(type(item["line"]) is int and item["line"] > 0 and item["side"] in ("LEFT", "RIGHT"))
+                  require(type(name) is str and name and not re.search(r"[\x00-\x1f\x7f]", name))
+                  require(name[0] != "/" and ".." not in name.split("/"))
+                  require(type(text) is str and 0 < len(text.encode()) <= 8000 and "<!--" not in text)
+                  if "```" in text:
+                      require(item["side"] == "RIGHT" and not name.startswith(".github/"))
+                      require(text.count("```") == 2 and re.search(r"\n\n```suggestion\n[^\n]+\n```\Z", text))
+              require(len({item["id"] for item in comments}) == len(comments))
+              return review
+
+
           def api(path, data=None):
               conn = http.client.HTTPSConnection("api.github.com", timeout=15)
               try:
@@ -126,6 +161,8 @@ jobs:
                   conn.request("GET" if data is None else "POST", "/repos/alliecatowo/claude-review-gate-action" + path,
                                body=None if data is None else json.dumps(data).encode(), headers=headers)
                   response = conn.getresponse()
+                  if response.status == 422 and data is not None and data.get("comments"):
+                      raise Unattachable()
                   require(response.status == 200)
                   require('rel="next"' not in (response.getheader("Link") or ""))
                   raw = response.read(2097153)
@@ -145,27 +182,45 @@ jobs:
               require(e["GITHUB_WORKFLOW_REF"] == "alliecatowo/claude-review-gate-action/.github/workflows/approvabot-pr.yml@refs/heads/main")
               repo = api("")
               require(repo["default_branch"] == "main" and str(repo["id"]) == e["GITHUB_REPOSITORY_ID"])
-              report = base64.b64decode(e["REPORT"], validate=True).decode()
-              require(0 < len(report.encode()) <= 12000 and "<!--" not in report)
-              require(f"PR #{pr} " in report and f"Head `{head}` on base `{base}`" in report)
+              report = load(e["REPORT"], pr, head, base)
               marker = f"<!-- approvabot:{pr}:{base}:{head} -->"
               path = f"/pulls/{pr}"
-              reviews = api(path + "/reviews?per_page=100")
-              require(isinstance(reviews, list))
-              if any(r["user"]["login"] == "github-actions[bot]" and r["commit_id"] == head
-                     and (r["body"] or "").startswith(marker) for r in reviews):
+
+              def recorded():
+                  reviews = api(path + "/reviews?per_page=100")
+                  require(isinstance(reviews, list))
+                  return any((r["user"] or {}).get("login") == "github-actions[bot]" and r["commit_id"] == head
+                             and (r["body"] or "").startswith(marker) for r in reviews)
+
+              if recorded():
                   return "Already reported"
-              main = api("/branches/main")
-              require(main["commit"]["sha"] == base)
-              live = api(path)
-              require(live["state"] == "open" and live["merged"] is False and live["number"] == int(pr))
-              require(live["base"]["ref"] == "main" and live["base"]["sha"] == base and live["head"]["sha"] == head)
-              require(live["draft"] is False and live["user"]["login"] == "alliecatowo" and live["author_association"] == "OWNER")
-              for side in ("head", "base"):
-                  require(live[side]["repo"]["full_name"] == "alliecatowo/claude-review-gate-action")
-                  require(str(live[side]["repo"]["id"]) == e["GITHUB_REPOSITORY_ID"])
-              body = marker + "\nAutomated review by ApprovaBot via GitHub Actions. Human review rules still apply.\n\n" + report
-              posted = api(path + "/reviews", {"event": "COMMENT", "commit_id": head, "body": body})
+              def current():
+                  main = api("/branches/main")
+                  require(main["commit"]["sha"] == base)
+                  live = api(path)
+                  require(live["state"] == "open" and live["merged"] is False and live["number"] == int(pr))
+                  require(live["base"]["ref"] == "main" and live["base"]["sha"] == base and live["head"]["sha"] == head)
+                  require(live["draft"] is False and live["user"]["login"] == "alliecatowo" and live["author_association"] == "OWNER")
+                  for side in ("head", "base"):
+                      require(live[side]["repo"]["full_name"] == "alliecatowo/claude-review-gate-action")
+                      require(str(live[side]["repo"]["id"]) == e["GITHUB_REPOSITORY_ID"])
+
+              current()
+              comments = [{"path": c["path"], "line": c["line"], "side": c["side"],
+                           "body": f"{c['body']}\n\n<!-- approvabot-finding:{c['id']} -->"}
+                          for c in report["comments"]]
+              data = {"event": "COMMENT", "commit_id": head, "body": marker + "\n" + report["body"]}
+              try:
+                  posted = api(path + "/reviews", dict(data, comments=comments) if comments else data)
+              except Unattachable:
+                  # One bad line rejects the whole review. Confirm that, then post the text version once.
+                  require(not recorded())
+                  current()
+                  posted = api(path + "/reviews", dict(data, body=marker + "\n" + report["fallback"]))
+              except (OSError, http.client.HTTPException):
+                  # The response was lost. Look once, and never repeat the write.
+                  require(recorded())
+                  return "Automated comment recorded"
               require(posted["commit_id"] == head and posted["user"]["login"] == "github-actions[bot]")
               require(posted["state"] == "COMMENTED")
               return "Automated comment recorded"

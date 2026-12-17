@@ -37,3 +37,12 @@ jobs:
           PYTHONPATH: src
         run: |
           python3 -m unittest discover -s tests -v
+
+      - name: Run offline ApprovaBot tests against its pinned engine
+        shell: bash
+        run: |
+          pin="$(sed -n 's/^ *ref: \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/approvabot-pr.yml)"
+          mkdir engine
+          git archive "$pin" src/claude_review_gate | tar -x -C engine
+          python3 -m unittest discover -s .github/approvabot -v
+          python3 -m unittest discover -s evaluation -v
