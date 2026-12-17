@@ -1,0 +1,63 @@
+name: Claude Review Gate with Optional Deduped Summary Comment
+
+# Demonstrates privilege separation between read-only review and optional comment publishing:
+# - 'claude-review' stays strictly read-only (contents: read, pull-requests: read) and is the
+#   only job that can receive ANTHROPIC_API_KEY when provider: 'anthropic' is enabled.
+# - 'publish-comment' runs separately with ZERO provider secrets, 'contents: read' (for
+#   pinned private engine resolution) + 'pull-requests: write', and only creates or updates
+#   github-actions[bot]'s own leading-marker summary comment when safe (same-repo, trusted
+#   author, open PR, exact current head AND base SHAs, consistent payload). Never approves
+#   or merges PRs, and never targets unrelated bots or quoted markers.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - ready_for_review
+
+concurrency:
+  group: claude-review-comment-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  claude-review:
+    name: claude-review-comment-preview
+    # Pin to an immutable 40-char commit SHA of alliecatowo/claude-review-gate.
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@0ba96ddeb96497b0173a4826b8aea5e8b2fac3e9
+    permissions:
+      contents: read # Required for read-only compare diff fetches
+      pull-requests: read # Required for read-only PR metadata and exact-head verification
+    with:
+      mode: "report-only"
+      opt_in_mode: "label"
+      opt_in_label: "claude-review"
+      provider: "none"
+      model: ""
+      max_diff_bytes: 120000
+      max_files: 40
+      allowed_associations: "OWNER,MEMBER,COLLABORATOR"
+      allow_draft: false
+    # secrets:
+    #   ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  publish-comment:
+    name: publish-comment
+    needs: claude-review
+    if: always() && !cancelled() && needs.claude-review.outputs.comment_payload_b64 != ''
+    # Pin to the same immutable 40-char commit SHA of alliecatowo/claude-review-gate.
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-comment.yml@0ba96ddeb96497b0173a4826b8aea5e8b2fac3e9
+    permissions:
+      contents: read # Resolve the pinned private engine. No checkout.
+      pull-requests: write # Required strictly to create or update the single deduplicated PR summary comment
+    with:
+      publish_comment: true
+      comment_payload_b64: ${{ needs.claude-review.outputs.comment_payload_b64 }}
+      opt_in_mode: "label"
+      opt_in_label: "claude-review"
+      allowed_associations: "OWNER,MEMBER,COLLABORATOR"
+      allow_draft: false

@@ -1,0 +1,54 @@
+name: Enforced Claude Review Gate
+
+# Enforced gate caller paired with native GitHub auto-merge protection:
+# - Triggers strictly on 'pull_request' (never 'pull_request_target')
+# - Re-reviews automatically on every push ('synchronize') and cancels stale runs
+# - Keep your repository's real CI workflow and require its checks separately.
+#   This caller never creates or replaces a CI test job.
+# - Keep the 'claude-review' job unconditional (do not add a job-level 'if:') because
+#   GitHub treats skipped required status checks as passing.
+# - Enforces on 'pull_request' only (no 'merge_group' support); do not attach this check
+#   to GitHub Merge Queue rules with this release.
+# - Zero write permissions; never approves or merges PRs
+# - Native GitHub auto-merge must be gated separately via Repository Rulesets /
+#   Branch Protection requiring real CI, 'claude-review / gate', and human approvals.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+concurrency:
+  group: enforced-gate-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  claude-review:
+    name: claude-review
+    # Pin to an immutable 40-char commit SHA of alliecatowo/claude-review-gate.
+    # Never reference a mutable branch or tag such as @main or @v1.
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@0ba96ddeb96497b0173a4826b8aea5e8b2fac3e9
+    permissions:
+      contents: read # Required for read-only compare diff fetches
+      pull-requests: read # Required for read-only PR metadata and exact-head verification
+    with:
+      mode: "enforce"
+      opt_in_mode: "always-same-repo"
+      # Keep provider: 'none' until offline + report-only shadow verification passes
+      # (provider: 'none' and 'mock' ALWAYS fail closed and can never greenlight enforcement).
+      # When ready to enforce live Claude reviews, set provider: 'anthropic', set an
+      # explicit pinned Claude model ID (e.g. 'claude-sonnet-4-5-20250929'), and
+      # uncomment the explicit secret block below (never use 'secrets: inherit').
+      provider: "none"
+      model: ""
+      max_diff_bytes: 120000
+      max_files: 40
+      allowed_associations: "OWNER,MEMBER,COLLABORATOR"
+      allow_draft: false
+    # secrets:
+    #   ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
