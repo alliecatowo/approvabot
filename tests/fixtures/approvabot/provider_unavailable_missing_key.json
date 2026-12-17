@@ -1,0 +1,99 @@
+{
+  "scenario_id": "provider_unavailable_missing_key",
+  "description": "Anthropic provider with empty or whitespace-only API key fails closed offline without network calls and renders visibly unreviewed report-only output.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "event_payload": {
+    "action": "opened",
+    "number": 104,
+    "pull_request": {
+      "number": 104,
+      "state": "open",
+      "draft": false,
+      "title": "Add structured error logging on startup",
+      "body": "Logs structured startup failure metadata without sensitive fields.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 2,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        }
+      ],
+      "head": {
+        "sha": "4000000000000000000000000000000000000002",
+        "ref": "feature/startup-logs",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "4000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "4000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/startup.py",
+        "status": "modified",
+        "additions": 2,
+        "deletions": 1,
+        "changes": 3,
+        "patch": "@@ -4,3 +4,4 @@ def format_startup_event(code: str) -> dict:\n     \"\"\"Return structured startup status dictionary.\"\"\"\n-    return {\"code\": code}\n+    cleaned = code.strip()\n+    return {\"code\": cleaned, \"component\": \"sample-service\"}\n     # end"
+      }
+    ]
+  },
+  "api_key_cases": [
+    {
+      "case_id": "empty_api_key",
+      "anthropic_api_key": "",
+      "expected_reason_code": "PROVIDER_NOT_CONFIGURED",
+      "expected_detail_substring": "ANTHROPIC_API_KEY is missing or empty"
+    },
+    {
+      "case_id": "whitespace_api_key",
+      "anthropic_api_key": "   \t  ",
+      "expected_reason_code": "PROVIDER_NOT_CONFIGURED",
+      "expected_detail_substring": "ANTHROPIC_API_KEY is missing or empty"
+    }
+  ],
+  "expected": {
+    "preflight_eligible": true,
+    "preflight_reason_code": "ELIGIBLE",
+    "verdict": "FAIL",
+    "reason_code": "PROVIDER_NOT_CONFIGURED",
+    "exact_head_verified": false,
+    "gate_passed": false,
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "visibly_unreviewed": true
+  }
+}

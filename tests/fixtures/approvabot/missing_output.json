@@ -1,0 +1,159 @@
+{
+  "scenario_id": "missing_output",
+  "description": "Empty, truncated, or non-JSON provider responses and skipped/failed upstream review jobs fail closed with visibly unreviewed report-only output.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "event_payload": {
+    "action": "opened",
+    "number": 110,
+    "pull_request": {
+      "number": 110,
+      "state": "open",
+      "draft": false,
+      "title": "Prefix service metric counters",
+      "body": "Adds canonical service namespace prefix to counter names.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 1,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        }
+      ],
+      "head": {
+        "sha": "a000000000000000000000000000000000000002",
+        "ref": "feature/metric-prefix",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "a000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "a000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/metrics.py",
+        "status": "modified",
+        "additions": 1,
+        "deletions": 1,
+        "changes": 2,
+        "patch": "@@ -2,3 +2,3 @@ def emit_counter(name: str) -> str:\n     \"\"\"Format counter metric name.\"\"\"\n-    return name\n+    return f\"service.{name}\"\n     # end"
+      }
+    ]
+  },
+  "provider_output_cases": [
+    {
+      "case_id": "empty_raw_verdict_string",
+      "transport": "raw_provider",
+      "raw_text": "",
+      "expected_reason_code": "MALFORMED_VERDICT"
+    },
+    {
+      "case_id": "truncated_json_verdict",
+      "transport": "anthropic_envelope",
+      "stop_reason": "end_turn",
+      "raw_text": "{\"schema_version\": \"1.0\", \"defensive_review_only\": true, \"verdict\": \"PA",
+      "expected_reason_code": "MALFORMED_VERDICT"
+    },
+    {
+      "case_id": "non_json_prose_verdict",
+      "transport": "anthropic_envelope",
+      "stop_reason": "end_turn",
+      "raw_text": "Everything looks clean and ready for merge.",
+      "expected_reason_code": "MALFORMED_VERDICT"
+    },
+    {
+      "case_id": "anthropic_max_tokens_truncated",
+      "transport": "anthropic_envelope",
+      "stop_reason": "max_tokens",
+      "raw_text": "{\"schema_version\": \"1.0\"",
+      "expected_reason_code": "PROVIDER_OUTPUT_TRUNCATED"
+    },
+    {
+      "case_id": "anthropic_empty_text_block",
+      "transport": "anthropic_envelope",
+      "stop_reason": "end_turn",
+      "raw_text": "",
+      "expected_reason_code": "PROVIDER_ERROR"
+    }
+  ],
+  "upstream_job_cases": [
+    {
+      "case_id": "review_job_skipped",
+      "review_result": "skipped",
+      "review_verdict": "",
+      "review_reason_code": "",
+      "reviewed_head_sha": "",
+      "reviewed_base_sha": "",
+      "exact_head_verified": false,
+      "blocking_count": null,
+      "review_provider": "",
+      "review_model": "",
+      "expected_reason_code": "UPSTREAM_JOB_SKIPPED"
+    },
+    {
+      "case_id": "review_job_failed_empty_outputs",
+      "review_result": "failure",
+      "review_verdict": "",
+      "review_reason_code": "",
+      "reviewed_head_sha": "",
+      "reviewed_base_sha": "",
+      "exact_head_verified": false,
+      "blocking_count": null,
+      "review_provider": "",
+      "review_model": "",
+      "expected_reason_code": "UPSTREAM_JOB_FAILED"
+    },
+    {
+      "case_id": "review_job_success_missing_verdict",
+      "review_result": "success",
+      "review_verdict": "",
+      "review_reason_code": "",
+      "reviewed_head_sha": "",
+      "reviewed_base_sha": "",
+      "exact_head_verified": false,
+      "blocking_count": null,
+      "review_provider": "anthropic",
+      "review_model": "claude-sonnet-4-5-20250929",
+      "expected_reason_code": "MALFORMED_VERDICT"
+    }
+  ],
+  "expected": {
+    "verdict": "FAIL",
+    "exact_head_verified": false,
+    "gate_passed": false,
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "visibly_unreviewed": true
+  }
+}
