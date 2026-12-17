@@ -1,0 +1,206 @@
+name: Claude Review Gate
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "Enforcement mode: 'report-only' (default) or 'enforce'"
+        required: false
+        type: string
+        default: "report-only"
+      opt_in_mode:
+        description: "Opt-in policy: 'label' (default) or 'always-same-repo'"
+        required: false
+        type: string
+        default: "label"
+      opt_in_label:
+        description: "PR label required when opt_in_mode is 'label'"
+        required: false
+        type: string
+        default: "claude-review"
+      provider:
+        description: "Review provider: 'none' (default fail-closed) or 'anthropic' (explicit model required)"
+        required: false
+        type: string
+        default: "none"
+      model:
+        description: "Explicit pinned model identifier (required when provider is 'anthropic'; no implicit default)"
+        required: false
+        type: string
+        default: ""
+      max_diff_bytes:
+        description: "Maximum total diff bytes allowed before failing closed (1024..500000)"
+        required: false
+        type: number
+        default: 120000
+      max_files:
+        description: "Maximum changed files allowed before failing closed (1..200)"
+        required: false
+        type: number
+        default: 40
+      allowed_associations:
+        description: "Comma-separated trusted author_association values (subset of OWNER,MEMBER,COLLABORATOR)"
+        required: false
+        type: string
+        default: "OWNER,MEMBER,COLLABORATOR"
+      allow_draft:
+        description: "Whether draft PRs are eligible for review"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: "Optional Anthropic API key; exposed only to the review job when provider is 'anthropic'"
+        required: false
+    outputs:
+      verdict:
+        description: "Final strict exact-head verdict (PASS or FAIL)"
+        value: ${{ jobs.gate.outputs.verdict }}
+      reason_code:
+        description: "Machine-readable reason code for the final gate verdict"
+        value: ${{ jobs.gate.outputs.reason_code }}
+      reviewed_head_sha:
+        description: "40-character head SHA verified by the reviewer"
+        value: ${{ jobs.gate.outputs.reviewed_head_sha }}
+      expected_head_sha:
+        description: "40-character PR head SHA evaluated by preflight"
+        value: ${{ jobs.gate.outputs.expected_head_sha }}
+      reviewed_base_sha:
+        description: "40-character base SHA verified by the reviewer"
+        value: ${{ jobs.gate.outputs.reviewed_base_sha }}
+      expected_base_sha:
+        description: "40-character PR base SHA evaluated by preflight"
+        value: ${{ jobs.gate.outputs.expected_base_sha }}
+      enforcement_mode:
+        description: "Configured enforcement mode (report-only or enforce)"
+        value: ${{ jobs.gate.outputs.enforcement_mode }}
+      gate_passed:
+        description: "Boolean string ('true' or 'false') indicating PASS"
+        value: ${{ jobs.gate.outputs.gate_passed }}
+      comment_payload_b64:
+        description: "Bounded, sanitized base64 summary payload for the separate optional comment workflow"
+        value: ${{ jobs.gate.outputs.comment_payload_b64 }}
+
+permissions: {}
+
+jobs:
+  preflight:
+    name: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Resolve this pinned action when hosted in a private repository.
+    outputs:
+      eligible: ${{ steps.eval.outputs.eligible }}
+      reason_code: ${{ steps.eval.outputs.reason_code }}
+      head_sha: ${{ steps.eval.outputs.head_sha }}
+      base_sha: ${{ steps.eval.outputs.base_sha }}
+      pr_number: ${{ steps.eval.outputs.pr_number }}
+      repository: ${{ steps.eval.outputs.repository }}
+    steps:
+      - name: Evaluate preflight trust, config, and opt-in policy
+        id: eval
+        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@d280bad81a0fa60154e3cde9f8689a9b49fc830e
+        with:
+          command: "preflight"
+          expected_engine_sha: "d280bad81a0fa60154e3cde9f8689a9b49fc830e"
+          expected_engine_digest: "ea06fcd18f7c03c5aa184e9db01f767aaf185154c3175b0f0eeed97b5df2321c"
+        env:
+          CLAUDE_GATE_MODE: ${{ inputs.mode }}
+          CLAUDE_GATE_OPT_IN_MODE: ${{ inputs.opt_in_mode }}
+          CLAUDE_GATE_OPT_IN_LABEL: ${{ inputs.opt_in_label }}
+          CLAUDE_GATE_PROVIDER: ${{ inputs.provider }}
+          CLAUDE_GATE_MODEL: ${{ inputs.model }}
+          CLAUDE_GATE_MAX_DIFF_BYTES: ${{ inputs.max_diff_bytes }}
+          CLAUDE_GATE_MAX_FILES: ${{ inputs.max_files }}
+          CLAUDE_GATE_ALLOWED_ASSOCIATIONS: ${{ inputs.allowed_associations }}
+          CLAUDE_GATE_ALLOW_DRAFT: ${{ inputs.allow_draft }}
+
+  review:
+    name: review
+    needs: preflight
+    if: needs.preflight.outputs.eligible == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Required for read-only GitHub compare API diff fetches
+      pull-requests: read # Required for read-only GitHub PR metadata and exact-head checks
+    outputs:
+      verdict: ${{ steps.run.outputs.verdict }}
+      reason_code: ${{ steps.run.outputs.reason_code }}
+      reviewed_head_sha: ${{ steps.run.outputs.reviewed_head_sha }}
+      reviewed_base_sha: ${{ steps.run.outputs.reviewed_base_sha }}
+      exact_head_verified: ${{ steps.run.outputs.exact_head_verified }}
+      blocking_count: ${{ steps.run.outputs.blocking_count }}
+      provider: ${{ steps.run.outputs.provider }}
+      model: ${{ steps.run.outputs.model }}
+      comment_payload_b64: ${{ steps.run.outputs.comment_payload_b64 }}
+    steps:
+      - name: Run read-only defensive review against immutable diff
+        id: run
+        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@d280bad81a0fa60154e3cde9f8689a9b49fc830e
+        with:
+          command: "review"
+          expected_engine_sha: "d280bad81a0fa60154e3cde9f8689a9b49fc830e"
+          expected_engine_digest: "ea06fcd18f7c03c5aa184e9db01f767aaf185154c3175b0f0eeed97b5df2321c"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+          CLAUDE_GATE_MODE: ${{ inputs.mode }}
+          CLAUDE_GATE_OPT_IN_MODE: ${{ inputs.opt_in_mode }}
+          CLAUDE_GATE_OPT_IN_LABEL: ${{ inputs.opt_in_label }}
+          CLAUDE_GATE_PROVIDER: ${{ inputs.provider }}
+          CLAUDE_GATE_MODEL: ${{ inputs.model }}
+          CLAUDE_GATE_MAX_DIFF_BYTES: ${{ inputs.max_diff_bytes }}
+          CLAUDE_GATE_MAX_FILES: ${{ inputs.max_files }}
+          CLAUDE_GATE_ALLOWED_ASSOCIATIONS: ${{ inputs.allowed_associations }}
+          CLAUDE_GATE_ALLOW_DRAFT: ${{ inputs.allow_draft }}
+
+  gate:
+    # Only enforcement can emit the required check, even if a caller changes its mode.
+    name: ${{ inputs.mode == 'enforce' && 'gate' || 'report' }}
+    needs: [preflight, review]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Resolve this pinned action when hosted in a private repository.
+    outputs:
+      verdict: ${{ steps.decide.outputs.verdict }}
+      reason_code: ${{ steps.decide.outputs.reason_code }}
+      reviewed_head_sha: ${{ steps.decide.outputs.reviewed_head_sha }}
+      expected_head_sha: ${{ steps.decide.outputs.expected_head_sha }}
+      reviewed_base_sha: ${{ steps.decide.outputs.reviewed_base_sha }}
+      expected_base_sha: ${{ steps.decide.outputs.expected_base_sha }}
+      enforcement_mode: ${{ steps.decide.outputs.enforcement_mode }}
+      gate_passed: ${{ steps.decide.outputs.gate_passed }}
+      comment_payload_b64: ${{ steps.decide.outputs.comment_payload_b64 }}
+    steps:
+      - name: Evaluate fail-closed exact-head gate decision
+        id: decide
+        uses: alliecatowo/claude-review-gate-action/.github/actions/engine@d280bad81a0fa60154e3cde9f8689a9b49fc830e
+        with:
+          command: "gate"
+          expected_engine_sha: "d280bad81a0fa60154e3cde9f8689a9b49fc830e"
+          expected_engine_digest: "ea06fcd18f7c03c5aa184e9db01f767aaf185154c3175b0f0eeed97b5df2321c"
+        env:
+          CLAUDE_GATE_MODE: ${{ inputs.mode }}
+          CLAUDE_GATE_PROVIDER: ${{ inputs.provider }}
+          CLAUDE_GATE_MODEL: ${{ inputs.model }}
+          PR_REPOSITORY: ${{ needs.preflight.outputs.repository }}
+          PR_NUMBER: ${{ needs.preflight.outputs.pr_number }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PREFLIGHT_ELIGIBLE: ${{ needs.preflight.outputs.eligible }}
+          PREFLIGHT_REASON_CODE: ${{ needs.preflight.outputs.reason_code }}
+          EXPECTED_HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+          EXPECTED_BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          REVIEW_VERDICT: ${{ needs.review.outputs.verdict }}
+          REVIEW_REASON_CODE: ${{ needs.review.outputs.reason_code }}
+          REVIEWED_HEAD_SHA: ${{ needs.review.outputs.reviewed_head_sha }}
+          REVIEWED_BASE_SHA: ${{ needs.review.outputs.reviewed_base_sha }}
+          EXACT_HEAD_VERIFIED: ${{ needs.review.outputs.exact_head_verified }}
+          BLOCKING_COUNT: ${{ needs.review.outputs.blocking_count }}
+          REVIEW_PROVIDER: ${{ needs.review.outputs.provider }}
+          REVIEW_MODEL: ${{ needs.review.outputs.model }}
+          REVIEW_COMMENT_PAYLOAD_B64: ${{ needs.review.outputs.comment_payload_b64 }}
