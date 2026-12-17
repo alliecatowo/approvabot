@@ -1,5 +1,5 @@
 {
-  "_comment": "Reference template ONLY. Do not apply to live GitHub settings until offline and report-only shadow verification are complete. Native GitHub auto-merge remains completely separate from the claude-review-gate workflow.",
+  "_comment": "Reference template ONLY. Replace ci with the actual required checks and verify their sources and the enforced check in the consumer. Do not apply to live GitHub settings until offline and report-only shadow verification are complete. Native GitHub auto-merge remains completely separate from the claude-review-gate workflow.",
   "name": "Protected Default Branch with Claude Review Gate",
   "target": "branch",
   "enforcement": "active",

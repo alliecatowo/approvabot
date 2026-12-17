@@ -52,6 +52,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read # Resolve the pinned private engine. No checkout.
       pull-requests: write # Required strictly to create or update the single deduplicated PR summary comment
     outputs:
       comment_action: ${{ steps.publish.outputs.comment_action }}
@@ -60,11 +61,11 @@ jobs:
     steps:
       - name: Publish deduplicated sanitized PR summary comment (no approvals or merges)
         id: publish
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@3d565c793e676f3743d2f064b6943aac76d70b74
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@2b5189fbf988438564d508ca08a25f79c3138463
         with:
           command: "publish-comment"
-          expected_engine_sha: "3d565c793e676f3743d2f064b6943aac76d70b74"
-          expected_engine_digest: "b687c78e6333e04e96dce9505e2744108a8f789fef44d3846ef9eb0ee139ac54"
+          expected_engine_sha: "2b5189fbf988438564d508ca08a25f79c3138463"
+          expected_engine_digest: "f8bd6f9ad21cc910e2aab327168383f2dddbe19be9a1ec8520458cdffef4951b"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLAUDE_GATE_PUBLISH_COMMENT: ${{ inputs.publish_comment }}

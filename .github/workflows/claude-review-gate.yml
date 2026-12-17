@@ -93,11 +93,11 @@ jobs:
     steps:
       - name: Evaluate preflight trust, config, and opt-in policy
         id: eval
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@3d565c793e676f3743d2f064b6943aac76d70b74
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@2b5189fbf988438564d508ca08a25f79c3138463
         with:
           command: "preflight"
-          expected_engine_sha: "3d565c793e676f3743d2f064b6943aac76d70b74"
-          expected_engine_digest: "b687c78e6333e04e96dce9505e2744108a8f789fef44d3846ef9eb0ee139ac54"
+          expected_engine_sha: "2b5189fbf988438564d508ca08a25f79c3138463"
+          expected_engine_digest: "f8bd6f9ad21cc910e2aab327168383f2dddbe19be9a1ec8520458cdffef4951b"
         env:
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
           CLAUDE_GATE_OPT_IN_MODE: ${{ inputs.opt_in_mode }}
@@ -130,11 +130,11 @@ jobs:
     steps:
       - name: Run read-only defensive review against immutable diff
         id: run
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@3d565c793e676f3743d2f064b6943aac76d70b74
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@2b5189fbf988438564d508ca08a25f79c3138463
         with:
           command: "review"
-          expected_engine_sha: "3d565c793e676f3743d2f064b6943aac76d70b74"
-          expected_engine_digest: "b687c78e6333e04e96dce9505e2744108a8f789fef44d3846ef9eb0ee139ac54"
+          expected_engine_sha: "2b5189fbf988438564d508ca08a25f79c3138463"
+          expected_engine_digest: "f8bd6f9ad21cc910e2aab327168383f2dddbe19be9a1ec8520458cdffef4951b"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ inputs.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -149,7 +149,8 @@ jobs:
           CLAUDE_GATE_ALLOW_DRAFT: ${{ inputs.allow_draft }}
 
   gate:
-    name: gate
+    # Only enforcement can emit the required check, even if a caller changes its mode.
+    name: ${{ inputs.mode == 'enforce' && 'gate' || 'report' }}
     needs: [preflight, review]
     if: always()
     runs-on: ubuntu-24.04
@@ -167,14 +168,15 @@ jobs:
     steps:
       - name: Evaluate fail-closed exact-head gate decision
         id: decide
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@3d565c793e676f3743d2f064b6943aac76d70b74
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@2b5189fbf988438564d508ca08a25f79c3138463
         with:
           command: "gate"
-          expected_engine_sha: "3d565c793e676f3743d2f064b6943aac76d70b74"
-          expected_engine_digest: "b687c78e6333e04e96dce9505e2744108a8f789fef44d3846ef9eb0ee139ac54"
+          expected_engine_sha: "2b5189fbf988438564d508ca08a25f79c3138463"
+          expected_engine_digest: "f8bd6f9ad21cc910e2aab327168383f2dddbe19be9a1ec8520458cdffef4951b"
         env:
           CLAUDE_GATE_MODE: ${{ inputs.mode }}
           CLAUDE_GATE_PROVIDER: ${{ inputs.provider }}
+          CLAUDE_GATE_MODEL: ${{ inputs.model }}
           PR_REPOSITORY: ${{ needs.preflight.outputs.repository }}
           PR_NUMBER: ${{ needs.preflight.outputs.pr_number }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}

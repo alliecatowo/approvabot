@@ -160,8 +160,8 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                     if job_name == "publish-comment":
                         self.assertEqual(
                             perms,
-                            {"pull-requests": "write"},
-                            f"{wf.name} publish-comment must request ONLY pull-requests: write",
+                            {"contents": "read", "pull-requests": "write"},
+                            f"{wf.name} publish-comment may only resolve the private action and write PR comments",
                         )
                     else:
                         for scope, level in perms.items():
@@ -317,6 +317,8 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         # Gate must pass configured provider and review provider/model to block mock/disabled greenlights.
         gate_env = jobs["gate"]["steps"][0]["env"]
         self.assertEqual(gate_env["CLAUDE_GATE_PROVIDER"], "${{ inputs.provider }}")
+        self.assertEqual(gate_env["CLAUDE_GATE_MODEL"], "${{ inputs.model }}")
+        self.assertEqual(gate_env["BLOCKING_COUNT"], "${{ needs.review.outputs.blocking_count }}")
         self.assertEqual(gate_env["REVIEW_PROVIDER"], "${{ needs.review.outputs.provider }}")
         self.assertEqual(gate_env["REVIEW_MODEL"], "${{ needs.review.outputs.model }}")
 
@@ -326,6 +328,26 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         self.assertIs(c_on["workflow_call"]["inputs"]["publish_comment"]["default"], False)
         self.assertNotIn("secrets", c_on["workflow_call"])
         self.assertNotIn("secrets.", json.dumps(cwf["jobs"]))
+
+    def test_only_enforcement_can_emit_required_review_context(self) -> None:
+        decision = _load_yaml(REUSABLE_WORKFLOW)["jobs"]["gate"]
+        self.assertEqual(decision["name"], "${{ inputs.mode == 'enforce' && 'gate' || 'report' }}")
+        enforced = _load_yaml(EXAMPLE_ENFORCED)["jobs"]
+        # Consumers must keep their own required CI. A placeholder cannot replace it.
+        self.assertEqual(set(enforced), {"claude-review"})
+        required = enforced["claude-review"]
+        self.assertEqual(required["name"], "claude-review")
+        self.assertEqual(required["with"]["mode"], "enforce")
+        for path in (EXAMPLE_REPORT_ONLY, EXAMPLE_WITH_COMMENT):
+            advisory = _load_yaml(path)["jobs"]["claude-review"]
+            self.assertEqual(advisory["with"]["mode"], "report-only")
+            self.assertNotEqual(advisory["name"], required["name"])
+        for path in (EXAMPLE_ENFORCED, EXAMPLE_REPORT_ONLY, EXAMPLE_WITH_COMMENT):
+            caller = _load_yaml(path)
+            events = caller.get("on") or caller.get("true") or caller.get(True)
+            self.assertIn("synchronize", events["pull_request"]["types"])
+            self.assertIs(caller["concurrency"]["cancel-in-progress"], True)
+            self.assertIn("github.event.pull_request.number", caller["concurrency"]["group"])
 
     def test_ruleset_preserves_human_reviews_and_protected_native_auto_merge(self) -> None:
         ruleset = json.loads(RULESET_TEMPLATE.read_text(encoding="utf-8"))

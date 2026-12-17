@@ -4,7 +4,7 @@ A clean-room, fail-closed, read-only GitHub Actions reusable reviewer gate (`wor
 
 ## Security Guarantees
 
-- **Pinned trusted engine trust root (never caller or PR code):** The reusable workflows **never** use `github.workflow_ref`, `github.workflow_sha`, arbitrary `gate_ref_override` inputs, or `actions/checkout` of caller code. Every step executes the pinned composite engine action `alliecatowo/claude-review-gate/.github/actions/engine@<IMMUTABLE_40_CHAR_SHA>`, verifies repository/ref/workspace isolation and the exact SHA-256 manifest digest of `src/claude_review_gate/` before import, and runs Python in isolated mode (`python3 -I`). Because the action is resolved directly by GitHub Actions, consumers can run it reliably without cross-repo `GITHUB_TOKEN` checkout failures or checking out PR code.
+- **Pinned trusted engine trust root (never caller or PR code):** The reusable workflows **never** use `github.workflow_ref`, `github.workflow_sha`, arbitrary `gate_ref_override` inputs, or `actions/checkout` of caller code. Every step executes the pinned composite engine action `alliecatowo/claude-review-gate/.github/actions/engine@<IMMUTABLE_40_CHAR_SHA>`, verifies repository/ref/workspace isolation and the exact SHA-256 manifest digest of `src/claude_review_gate/` before import, and runs Python in isolated mode (`python3 -I`). Private consumers need permission to use the reusable workflow and its pinned action. Test both in the target repository before rollout.
 - **Read-only core review & gate:** Zero write permissions in `.github/workflows/claude-review-gate.yml` (`preflight` and `gate` run with `permissions: { contents: read }`; `review` runs with `contents: read` and `pull-requests: read` only). `GitHubReadOnlyClient` implements HTTP `GET` only, and `AnthropicProvider` sends zero `tools` or `tool_choice`.
 - **No untrusted PR code privileges:** Triggers strictly on `pull_request` (never `pull_request_target`). Rejects forks, cross-repository PRs, missing or mismatched repo IDs, draft PRs (by default), non-open PRs, untrusted `author_association` values (only a subset of `OWNER`, `MEMBER`, `COLLABORATOR`), and PRs missing the opt-in label when `opt_in_mode: label`.
 - **Mock and disabled providers can NEVER greenlight enforcement:** `provider: none` (default) and `provider: mock` are non-enforcing (`enforcement_capable = False`) and are rejected across config validation, preflight, review, and the final gate job. Neither can ever produce `verdict: PASS`, `gate_passed: true`, or exit `0` in `enforce` mode.
@@ -12,7 +12,7 @@ A clean-room, fail-closed, read-only GitHub Actions reusable reviewer gate (`wor
 - **Strict fail-closed exact head & re-review on change:** Binds every review to exact 40-char `head_sha` and `base_sha`, verifies live PR metadata before **and** after the provider call (`HEAD_SHA_MISMATCH_PRE`, `BASE_SHA_MISMATCH_PRE`, `HEAD_SHA_MISMATCH_POST`, `BASE_SHA_MISMATCH_POST`, `HEAD_SHA_MISMATCH_VERDICT`), and pairs with per-PR `concurrency` (`cancel-in-progress: true`) and `synchronize` triggers to re-review every new push.
 - **Full coverage of immutable diff with truncation detection:** Fetches immutable `/repos/{owner}/{repo}/compare/{base_sha}...{head_sha}`, cross-checks PR `changed_files` / `additions` / `deletions`, rejects GitHub's 300-file compare cap and `truncated: true`, parses every unified diff hunk to verify exact line counts (failing closed on omitted, binary, or mid-hunk truncated patches), and **never** truncates verified patches when building prompts.
 - **Actionable evidence validated against changed lines & deduplicated sanitized summary:** Every finding must cite an exact changed file, exact 1-based changed line (`RIGHT` added or `LEFT` deleted), and verbatim `evidence` matching the diff at that location. Ungrounded findings fail closed (`INVALID_FINDING_EVIDENCE`). Verified findings are deterministically deduplicated (preserving the highest severity) and rendered through strict sanitization (neutralizing raw HTML, comment markers, external links/images, `@mentions`, bidi overrides, control characters, and secret patterns).
-- **Separate minimal optional deduped comment publisher:** Summary comment publishing lives in a completely separate opt-in reusable workflow (`.github/workflows/claude-review-comment.yml`, `publish_comment: false` by default) with **zero provider secrets** and strictly `pull-requests: write`. Its HTTP client physically allowlists only PR metadata reads and issue comment create/update endpoints—it never approves PRs, never merges PRs, never enables auto-merge, updates one marker-deduplicated bot comment in place on re-review, and skips stale heads or untrusted PRs.
+- **Separate minimal optional deduped comment publisher:** Summary comment publishing lives in a completely separate opt-in reusable workflow (`.github/workflows/claude-review-comment.yml`, `publish_comment: false` by default) with **zero provider secrets** and only `contents: read` and `pull-requests: write`. Its HTTP client physically allowlists only PR metadata reads and issue comment create/update endpoints—it never approves PRs, never merges PRs, never enables auto-merge, updates one marker-deduplicated bot comment in place on re-review, and skips stale heads or untrusted PRs.
 
 ---
 
@@ -35,7 +35,7 @@ pull_request (same-repo, trusted author, opted-in; concurrency cancels stale run
   │
   └──► [claude-review-comment.yml] (SEPARATE OPTIONAL COMMENT PUBLISHER — DEFAULT OFF)
          └── publish-comment  if: inputs.publish_comment (opt-in)
-                              permissions: { pull-requests: write }, secrets: NONE
+                              permissions: { contents: read, pull-requests: write }, secrets: NONE
              └─ re-verifies live PR trust & exact head -> creates/updates single deduped bot comment
 ```
 
@@ -44,7 +44,7 @@ pull_request (same-repo, trusted author, opted-in; concurrency cancels stale run
 | `claude-review-gate.yml` / `preflight` | `contents: read` | None | None (pinned action) | Validate config, explicit model, event, same-repo trust, and opt-in |
 | `claude-review-gate.yml` / `review` | `contents: read`, `pull-requests: read` | `ANTHROPIC_API_KEY` (only if `provider == 'anthropic'`) | None (pinned action) | Verify full immutable diff, run read-only review, validate evidence & TOCTOU |
 | `claude-review-gate.yml` / `gate` | `contents: read` | None | None (pinned action) | Enforce provider capability, exact-head match, blocking count, and exit code |
-| `claude-review-comment.yml` / `publish-comment` | `pull-requests: write` | None | None (pinned action) | Optional, isolated, marker-deduped summary comment (no approvals or merges) |
+| `claude-review-comment.yml` / `publish-comment` | `contents: read`, `pull-requests: write` | None | None (pinned action) | Optional, isolated, marker-deduped summary comment (no approvals or merges) |
 
 ---
 
@@ -69,7 +69,7 @@ pull_request (same-repo, trusted author, opted-in; concurrency cancels stale run
 #### Outputs
 
 - `verdict`: `'PASS'` or `'FAIL'`
-- `reason_code`: e.g., `APPROVED`, `OPT_IN_MISSING`, `UNTRUSTED_FORK_PR`, `UNTRUSTED_EVENT`, `UNTRUSTED_AUTHOR_ASSOCIATION`, `MODEL_REQUIRED`, `INVALID_MODEL`, `PROVIDER_DISABLED`, `MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE`, `PROVIDER_NOT_CONFIGURED`, `PROVIDER_OUTPUT_TRUNCATED`, `DIFF_TRUNCATED`, `DIFF_TOO_LARGE`, `TOO_MANY_FILES`, `INVALID_FINDING_EVIDENCE`, `HEAD_SHA_MISMATCH_PRE`, `BASE_SHA_MISMATCH_PRE`, `HEAD_SHA_MISMATCH_POST`, `BASE_SHA_MISMATCH_POST`, `HEAD_SHA_MISMATCH_VERDICT`, `BLOCKING_FINDINGS`, `MALFORMED_VERDICT`, `INVALID_CONFIG`
+- `reason_code`: e.g., `APPROVED`, `OPT_IN_MISSING`, `UNTRUSTED_FORK_PR`, `UNTRUSTED_EVENT`, `UNTRUSTED_AUTHOR_ASSOCIATION`, `MODEL_REQUIRED`, `INVALID_MODEL`, `PROVIDER_DISABLED`, `MOCK_PROVIDER_FORBIDDEN_IN_ENFORCE`, `PROVIDER_NOT_CONFIGURED`, `MODEL_MISMATCH`, `PROVIDER_OUTPUT_TRUNCATED`, `DIFF_TRUNCATED`, `DIFF_TOO_LARGE`, `TOO_MANY_FILES`, `INVALID_FINDING_EVIDENCE`, `HEAD_SHA_MISMATCH_PRE`, `BASE_SHA_MISMATCH_PRE`, `HEAD_SHA_MISMATCH_POST`, `BASE_SHA_MISMATCH_POST`, `HEAD_SHA_MISMATCH_VERDICT`, `BLOCKING_FINDINGS`, `MALFORMED_VERDICT`, `INVALID_CONFIG`
 - `reviewed_head_sha`: Exact 40-char SHA verified by the review
 - `expected_head_sha`: Exact 40-char PR head SHA evaluated by preflight
 - `enforcement_mode`: `'report-only'` or `'enforce'`
@@ -98,11 +98,18 @@ Pin callers strictly to an **immutable 40-character commit SHA** of `alliecatowo
 1. **Report-only label opt-in (recommended initial rollout):** [examples/caller-report-only.yml](examples/caller-report-only.yml)
    - Strictly read-only, requires the `claude-review` label, keeps `mode: 'report-only'`, `provider: 'none'`, `model: ''`.
 2. **Enforced gate with separate CI check:** [examples/caller-enforced-gate.yml](examples/caller-enforced-gate.yml)
-   - Runs a separate `ci` job alongside read-only `claude-review` (`mode: 'enforce'`, `opt_in_mode: 'always-same-repo'`).
+   - Keep your repository’s own CI workflow. This caller adds only the read-only `claude-review` job (`mode: 'enforce'`, `opt_in_mode: 'always-same-repo'`).
 3. **Optional deduplicated summary comment (privilege-separated):** [examples/caller-with-optional-comment.yml](examples/caller-with-optional-comment.yml)
-   - Keeps `claude-review` strictly read-only and calls `claude-review-comment.yml` in a separate downstream job with zero provider secrets and `pull-requests: write` only.
+   - Keeps `claude-review` strictly read-only and calls `claude-review-comment.yml` in a separate downstream job with zero provider secrets, `contents: read` for resolution and `pull-requests: write` for comments.
 
 ---
+
+### Verify one consumer before enforcement
+
+1. Replace every workflow SHA placeholder with the same reviewed release commit. The engine SHA inside that workflow is a separate pin. Protect the caller, its pin, and repository workflow policy with independent review. In a private installation, confirm that the target repository can resolve both resources with its existing Actions access.
+2. Start with the report-only caller and a synthetic same-repository PR. Apply the label and check for a successful `claude-review-advisory / report` with `verdict=FAIL`, `reason_code=PROVIDER_DISABLED` and `gate_passed=false`. Push a new commit and verify that the reported SHA follows it. This checks the caller and metadata path only.
+3. For a separately authorized Claude trial, set `provider: anthropic`, specify the exact response model ID and pass only `ANTHROPIC_API_KEY` as shown in the caller. The adapter accepts a completed assistant message with `end_turn`, matching model and text blocks only. Test clean, blocking and stale reviews against synthetic changes. If using comments, verify a second run updates the same bot comment without duplicates.
+4. In a controlled pilot, verify that the enforced check fails with a disabled provider, missing credentials, a blocking review or incomplete evidence. Confirm a clean review can pass only with explicit eligibility, approval, zero blocking findings and the configured model. Check that a failing repository test still blocks merge.
 
 ## Protected Native Auto-Merge & Required Human Reviews
 
@@ -111,8 +118,9 @@ Keep automated code review **strictly decoupled** from approvals and merge execu
 1. Never grant `contents: write` to the review workflow, never call the GitHub Reviews API (`APPROVE`), and never run `gh pr merge` or GraphQL `enablePullRequestAutoMerge` from CI.
 2. Configure GitHub **Repository Rulesets** (or Branch Protection) on your default branch using [examples/ruleset-auto-merge-reference.json](examples/ruleset-auto-merge-reference.json):
    - Require status checks to pass before merging (`strict_required_status_checks_policy: true`):
-     - `ci`
-     - `claude-review / gate`
+     - Replace `ci` with every real required test context from the consumer.
+     - Verify `claude-review / gate` from the enforced caller on the PR. The reusable workflow names its decision `report` in report-only mode. Never require a report as proof of approval.
+   - Verify the check source, bind the expected integration where available, and protect the workflow definitions independently. A check name alone cannot identify a trusted workflow.
    - Preserve independent human approval (`required_approving_review_count >= 1`), `dismiss_stale_reviews_on_push: true`, `require_code_owner_review: true`, `require_last_push_approval: true`, and `required_review_thread_resolution: true`.
 3. Only after those independent rules are active should maintainers enable GitHub's native **auto-merge** on an individual PR. Because the gate binds strictly to the exact head SHA and rulesets dismiss stale checks/approvals on push, any new commit triggers re-review and invalidates prior approvals.
 
@@ -140,7 +148,7 @@ Because `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude
    ```
 3. Update the pinned `@<ENGINE_SHA>`, `expected_engine_sha`, and `expected_engine_digest` in `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude-review-comment.yml`, then run `PYTHONPATH=src python3 -m unittest discover -s tests -v` (which verifies exact git-commit and digest parity).
 
-The preflight and gate jobs need read access to resolve the pinned engine when this repository is private. Neither job checks out caller code or receives provider credentials.
+Preflight, gate and optional publishing use `contents: read` to resolve the pinned private engine. None checks out caller code or receives provider credentials.
 
 ## Choosing a provider
 
