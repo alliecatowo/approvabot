@@ -171,6 +171,26 @@ _ANTHROPIC_ENDPOINT_ERROR = (
     "Unsupported Anthropic endpoint URL; expected https://api.anthropic.com/v1/messages"
 )
 
+_SAMPLING_UNSUPPORTED_MODELS: frozenset[str] = frozenset(
+    {
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-sonnet-5",
+        "claude-opus-5",
+        "claude-fable-5-2",
+        "claude-mythos-preview",
+        "claude-mythos-5-2",
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+    }
+)
+
+
+def _model_forbids_sampling_params(model: str) -> bool:
+    """Return True only for documented Claude models that reject sampling parameters."""
+    return (model or "").strip().lower() in _SAMPLING_UNSUPPORTED_MODELS
+
 
 class _ResponseTooLargeError(Exception):
     """Raised when an Anthropic API response exceeds the configured byte cap."""
@@ -389,14 +409,15 @@ class AnthropicProvider:
                 model=model,
             )
 
-        # Strictly no tools, no tool_choice, deterministic temperature=0.
+        # Strictly no tools, no tool_choice; omit temperature for models that reject sampling params.
         payload: dict[str, Any] = {
             "model": model,
             "max_tokens": request.max_output_tokens,
-            "temperature": request.temperature,
             "system": request.system_prompt,
             "messages": [{"role": "user", "content": request.user_prompt}],
         }
+        if not _model_forbids_sampling_params(model):
+            payload["temperature"] = request.temperature
         body_bytes = json.dumps(payload).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
@@ -590,25 +611,73 @@ class AnthropicProvider:
 
         text_parts: list[str] = []
         for block in content:
-            if (
-                not isinstance(block, dict)
-                or block.get("type") != "text"
-                or not isinstance(block.get("text"), str)
-                or not block["text"].strip()
-            ):
+            if not isinstance(block, dict):
                 return ProviderResponse(
                     ok=False,
                     raw_text="",
                     reason_code="PROVIDER_ERROR",
-                    reason_detail="Expected only nonempty text blocks in Anthropic response",
+                    reason_detail="Expected valid Anthropic content blocks",
                     provider_name=self.name,
                     model=model,
                     stop_reason=stop_reason,
                 )
-            text_parts.append(block["text"])
+            block_type = block.get("type")
+            if block_type == "text":
+                text_val = block.get("text")
+                if not isinstance(text_val, str) or not text_val.strip():
+                    return ProviderResponse(
+                        ok=False,
+                        raw_text="",
+                        reason_code="PROVIDER_ERROR",
+                        reason_detail="Expected nonempty text in Anthropic text content block",
+                        provider_name=self.name,
+                        model=model,
+                        stop_reason=stop_reason,
+                    )
+                text_parts.append(text_val)
+            elif block_type == "thinking":
+                thinking_val = block.get("thinking")
+                signature_val = block.get("signature")
+                if (
+                    not isinstance(thinking_val, str)
+                    or not isinstance(signature_val, str)
+                    or not signature_val.strip()
+                ):
+                    return ProviderResponse(
+                        ok=False,
+                        raw_text="",
+                        reason_code="PROVIDER_ERROR",
+                        reason_detail="Malformed Anthropic thinking content block",
+                        provider_name=self.name,
+                        model=model,
+                        stop_reason=stop_reason,
+                    )
+                # Opaque thinking block validated and discarded without storing or logging.
+            elif block_type == "redacted_thinking":
+                data_val = block.get("data")
+                if not isinstance(data_val, str) or not data_val.strip():
+                    return ProviderResponse(
+                        ok=False,
+                        raw_text="",
+                        reason_code="PROVIDER_ERROR",
+                        reason_detail="Malformed Anthropic redacted_thinking content block",
+                        provider_name=self.name,
+                        model=model,
+                        stop_reason=stop_reason,
+                    )
+                # Opaque redacted_thinking block validated and discarded without storing or logging.
+            else:
+                return ProviderResponse(
+                    ok=False,
+                    raw_text="",
+                    reason_code="PROVIDER_ERROR",
+                    reason_detail="Unexpected content block type in Anthropic response",
+                    provider_name=self.name,
+                    model=model,
+                    stop_reason=stop_reason,
+                )
 
-        combined = "\n".join(text_parts).strip()
-        if not combined:
+        if not text_parts:
             return ProviderResponse(
                 ok=False,
                 raw_text="",
@@ -619,6 +688,7 @@ class AnthropicProvider:
                 stop_reason=stop_reason,
             )
 
+        combined = "\n".join(text_parts).strip()
         return ProviderResponse(
             ok=True,
             raw_text=combined,
