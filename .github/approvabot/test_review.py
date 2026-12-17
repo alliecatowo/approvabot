@@ -124,6 +124,18 @@ class TestReview(Harness):
         self.assertEqual(report["body"], "")
         self.assertEqual((report["comments"], self.messages, self.pr), ([], 1, []))
 
+    def test_left_fallback_uses_exact_compare_metadata_through_review(self):
+        merge_base = "c" * 40
+        self.diff["merge_base_commit"] = {"sha": merge_base}
+        self.diff["files"][0].update(status="renamed", previous_filename="before example.py")
+        self.verdict["findings"] = [dict(FINDING, side="LEFT", evidence="value = 1")]
+        with patch("review.base_reader", return_value=lambda name: None):
+            report = review.review(ENV)
+        url = f"https://github.com/{review.REPO}/blob/{merge_base}/before%20example.py#L1"
+        self.assertIn(f"[`before example.py:1 (removed)`]({url})", report["fallback"])
+        self.assertNotIn(BASE, report["fallback"])
+        self.assertEqual(report["comments"][0]["path"], "example.py")
+
     def test_finding_becomes_a_line_comment(self):
         self.verdict["findings"] = [FINDING]
         report = review.review(ENV)

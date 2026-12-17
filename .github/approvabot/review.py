@@ -152,6 +152,7 @@ def github(e, number, head, base):
             require(data["total_commits"] == len(data["commits"]))
             # Old line numbers belong to the merge base, which can be older than base.
             client.merge_base = (data.get("merge_base_commit") or {}).get("sha") or ""
+            client.compare_files = data.get("files")
         return 200, json.dumps(data).encode()
 
     client = GitHubReadOnlyClient(e["READ_TOKEN"], opener=get)
@@ -323,7 +324,10 @@ def review(e, stage=lambda label: None):
     stage("revision freshness")
     require(snapshot(client, e, number, head, base) == ctx)
     stage("review rendering")
-    return render(result, placement, diff, earlier, scope)
+    # Preserve the original paths: the engine normalizes filename edge whitespace.
+    paths = {item["filename"]: item.get("previous_filename") for item in client.compare_files
+             if isinstance(item.get("filename"), str)}
+    return render(result, placement, diff, earlier, scope, merge_base=client.merge_base, paths=paths)
 
 
 if __name__ == "__main__":

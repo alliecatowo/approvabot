@@ -8,8 +8,10 @@ from collections import Counter, namedtuple
 from dataclasses import replace
 import hashlib
 import re
+from urllib.parse import quote
 
 from claude_review_gate.diff import normalize_ws, validate_finding_against_diff
+from claude_review_gate.models import REPO_RE
 from claude_review_gate.sanitize import deduplicate_findings, redact_secrets, sanitize_markdown_text
 
 MAX_INLINE = 10
@@ -198,17 +200,46 @@ def line_comment(item):
     return "\n\n".join(blocks)
 
 
-def render(result, placement, diff, history, scope):
+def _location(finding, source, scope, merge_base, paths):
+    line = f":{finding.line}" if finding.line else ""
+    removed = " (removed)" if line and finding.side == "LEFT" else ""
+    plain = code(finding.file + line + removed)
+    if not line or not source or source.filename not in paths or not REPO_RE.fullmatch(scope.repo):
+        return plain
+
+    revision = scope.head
+    path = source.filename
+    if finding.side == "LEFT":
+        if source.status not in ("modified", "removed", "renamed"):
+            return plain
+        revision = merge_base
+        if source.status == "renamed":
+            path = source.previous_filename
+            if not path or paths[source.filename] != path:
+                return plain
+    elif finding.side != "RIGHT":
+        return plain
+
+    if (not re.fullmatch(r"[0-9a-f]{40}", revision or "") or finding.line not in _lines(source, finding.side)
+            or any(part in ("", ".", "..") for part in path.split("/")) or "\\" in path
+            or _INVISIBLE.search(path) or redact_secrets(path) != path):
+        return plain
+    # Markdown defaults to rendered view on GitHub, which cannot highlight a source line.
+    plain_view = "?plain=1" if path.lower().endswith((".md", ".markdown")) else ""
+    url = f"https://github.com/{scope.repo}/blob/{revision}/{quote(path)}{plain_view}#L{finding.line}"
+    return f"[{code(path + line + removed)}]({url})"
+
+
+def render(result, placement, diff, history, scope, *, merge_base, paths):
     """Expose only new actionable findings. Keep revision metadata in the envelope."""
     comments, loose, fallback = [], [], []
+    sources = {item.filename: item for item in diff.files}
     for item in placement.items:
         f = item.finding
         if f.severity == "info" or item.key in history.keys:
             continue
-        line = f":{f.line}" if f.line else ""
-        if f.line and f.side == "LEFT":
-            line += " (removed)"
-        text = f"**{_title(f)}** · {code(f.file + line)}\n\n" + "\n\n".join(_detail(f))
+        location = _location(f, sources.get(f.file), scope, merge_base, paths)
+        text = f"**{_title(f)}** · {location}\n\n" + "\n\n".join(_detail(f))
         fallback.append(text)
         if not f.line or not history.known or len(comments) >= MAX_INLINE:
             loose.append(text)

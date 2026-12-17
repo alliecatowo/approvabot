@@ -1,5 +1,6 @@
 """Offline checks for anchoring, wording and the rendered examples in docs/review-examples.md."""
 
+from dataclasses import replace
 from pathlib import Path
 import unittest
 
@@ -79,8 +80,12 @@ def finding(file, line, evidence, title="Title", severity="high", side="RIGHT", 
                 category=category, description=description, recommendation=recommendation, **extra)
 
 
-def rendered(patches, findings, summary="Changes the code.", verdict="PASS", head="", spots=None):
+def rendered(patches, findings, summary="Changes the code.", verdict="PASS", head="", spots=None,
+             *, history_known=True, merge_base=BASE, paths=None, rename=None):
     diff = bundle(patches)
+    if rename:
+        diff = replace(diff, files=tuple(replace(item, status="renamed", previous_filename=rename[item.filename])
+                                        if item.filename in rename else item for item in diff.files))
     raw = dict(schema_version="1.0", defensive_review_only=True, reviewed_head_sha=HEAD,
                reviewed_base_sha=BASE, verdict=verdict, summary=summary, findings=findings)
     result = parse_and_validate_verdict(
@@ -89,8 +94,11 @@ def rendered(patches, findings, summary="Changes the code.", verdict="PASS", hea
     offers = {(f["file"], f["line"], f["side"], f["title"]): f["suggestion"] for f in findings if "suggestion" in f}
     scope = present.Scope("owner/repo", 9, HEAD, BASE, "Offline Policy & Security Tests", "4242",
                           "claude-sonnet-5-5", 2310, 268, len(patches))
+    if paths is None:
+        paths = {item.filename: item.previous_filename for item in diff.files}
     return present.render(result, present.place(result.findings, diff, offers), diff,
-                          present.History(head, {}, spots or {}, True), scope)
+                          present.History(head, {}, spots or {}, history_known), scope,
+                          merge_base=merge_base, paths=paths)
 
 
 def locate(patches, item):
@@ -222,9 +230,64 @@ class TestWording(unittest.TestCase):
     def test_unanchored_finding_has_only_actionable_text(self):
         report = rendered({"net.py": TWICE}, [finding("net.py", 31, "wait = timeout_s * 1000")])
         self.assertEqual(report["comments"], [])
+        self.assertIn("`net.py`", report["body"])
         self.assertIn("Something breaks.", report["body"])
+        self.assertNotIn("github.com", report["body"])
         for noise in (HEAD, BASE, "claude-", "tokens", "CI:", "Reviewed:", "##", "Advisory"):
             self.assertNotIn(noise, report["body"])
+
+    def test_failed_inline_fallback_uses_escaped_head_location(self):
+        name = "style/[legacy] (theme)#1?%é.md"
+        evidence = "    color = '#0969DA'"
+        offer = dict(original=evidence, replacement="    color = '#000000'")
+        report = rendered({name: "@@ -0,0 +3 @@\n+" + evidence}, [
+            finding(name, 3, evidence, description="The highlight is ` #0969DA `.", suggestion=offer),
+        ])
+        url = f"https://github.com/owner/repo/blob/{HEAD}/style/%5Blegacy%5D%20%28theme%29%231%3F%25%C3%A9.md?plain=1#L3"
+        self.assertEqual(report["body"], "")
+        self.assertIn(f"[`{name}:3`]({url})", report["fallback"])
+        self.assertIn("The highlight is `#0969DA`.", report["fallback"])
+        inline = report["comments"][0]["body"]
+        self.assertIn("The highlight is `#0969DA`.", inline)
+        self.assertTrue(inline.endswith("```suggestion\n    color = '#000000'\n```"))
+        self.assertNotIn("github.com", inline)
+        self.assertNotIn("suggestion", report["fallback"])
+
+    def test_top_level_left_link_uses_actual_merge_base_and_old_rename_path(self):
+        name, before = "new/path.js", "old/#path.js"
+        content = "if (project.ownerId !== req.user.id)"
+        finding_args = [finding(name, 19, content, side="LEFT")]
+        off = rendered({name: ROUTES}, finding_args, merge_base=OLD, history_known=False)
+        self.assertIn(f"[`{name}:19 (removed)`](https://github.com/owner/repo/blob/{OLD}/{name}#L19)", off["body"])
+        report = rendered({name: ROUTES}, finding_args, merge_base=OLD, history_known=False, rename={name: before})
+        self.assertEqual(report["comments"], [])
+        self.assertIn(f"[`{before}:19 (removed)`](https://github.com/owner/repo/blob/{OLD}/old/%23path.js#L19)",
+                      report["body"])
+        self.assertNotIn(BASE, report["body"])
+        self.assertNotIn(HEAD, report["body"])
+
+    def test_missing_or_unsafe_location_metadata_keeps_plain_text(self):
+        name = "new/path.js"
+        content = "if (project.ownerId !== req.user.id)"
+        item = [finding(name, 19, content, side="LEFT", description="Check owner/repo#12 or @someone.",
+                        recommendation="See [notes](https://evil.example).")]
+        for metadata in ({"merge_base": ""}, {"merge_base": "main"}, {"paths": {}},
+                         {"paths": {name + " ": None}}, {"rename": {name: ""}},
+                         {"rename": {name: "../old.js"}}, {"rename": {name: "old/path.js"}, "paths": {name: "old/path.js "}}):
+            with self.subTest(metadata=metadata):
+                report = rendered({name: ROUTES}, item, history_known=False, **metadata)
+                self.assertIn(f"`{name}:19 (removed)`", report["body"])
+                self.assertNotIn("](https://", report["body"])
+                self.assertNotIn("evil.example", report["body"])
+                self.assertNotIn("@someone", report["body"])
+                self.assertNotIn("#12", report["body"])
+
+    def test_left_line_without_a_known_parent_file_status_has_no_link(self):
+        source = bundle({"path.py": ROUTES}).files[0]
+        item = Finding(**finding("path.py", 19, "if (project.ownerId !== req.user.id)", side="LEFT"))
+        scope = present.Scope("owner/repo", 9, HEAD, BASE, "CI", "4242", "model", 1, 1, 0)
+        location = present._location(item, replace(source, status="copied"), scope, OLD, {"path.py": None})
+        self.assertEqual(location, "`path.py:19 (removed)`")
 
     def test_line_comment_limit_keeps_the_rest_in_the_overview(self):
         rows = "\n".join(f"+value_{n} = compute({n})" for n in range(1, 13))
