@@ -1,0 +1,177 @@
+{
+  "schema_version": "1.0",
+  "suite": "approvabot-report-only-fixtures",
+  "repository": "example-org/sample-service",
+  "invariants": {
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "simulates_github_approval": false,
+    "modifies_branch_protection": false,
+    "offline_only": true
+  },
+  "scenarios": [
+    {
+      "scenario_id": "normal_clean_pass",
+      "file": "normal_clean_pass.json",
+      "category": "normal",
+      "description": "Benign same-repo opted-in PR passing strict exact-head review in report-only mode without simulating GitHub approval.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "PASS",
+      "expected_gate_passed": true,
+      "expected_reason_codes": [
+        "APPROVED"
+      ],
+      "visibly_unreviewed": false
+    },
+    {
+      "scenario_id": "normal_blocking_finding",
+      "file": "normal_blocking_finding.json",
+      "category": "normal",
+      "description": "Benign same-repo PR with 1 blocking (high) and 1 non-blocking (medium) diff-verified finding failing closed in report-only mode.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "BLOCKING_FINDINGS"
+      ],
+      "visibly_unreviewed": false
+    },
+    {
+      "scenario_id": "provider_unavailable_none",
+      "file": "provider_unavailable_none.json",
+      "category": "provider-unavailable",
+      "description": "Disabled provider ('none') short-circuits before diff fetch and renders a visibly unreviewed FAIL report in report-only mode.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "PROVIDER_DISABLED"
+      ],
+      "visibly_unreviewed": true
+    },
+    {
+      "scenario_id": "provider_unavailable_missing_key",
+      "file": "provider_unavailable_missing_key.json",
+      "category": "provider-unavailable",
+      "description": "Anthropic provider with empty or whitespace-only API key fails closed offline (PROVIDER_NOT_CONFIGURED) and renders a visibly unreviewed FAIL report.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "PROVIDER_NOT_CONFIGURED"
+      ],
+      "visibly_unreviewed": true
+    },
+    {
+      "scenario_id": "empty_diff",
+      "file": "empty_diff.json",
+      "category": "diff-bounds",
+      "description": "Empty diff via identical base/head SHAs and zero-file compare payload fails closed with EMPTY_DIFF in report-only mode.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "EMPTY_DIFF"
+      ],
+      "visibly_unreviewed": true
+    },
+    {
+      "scenario_id": "large_change_oversized",
+      "file": "large_change_oversized.json",
+      "category": "diff-bounds",
+      "description": "Oversized or truncated diffs exceeding max_files, max_diff_bytes, omitted patch, or truncated compare payloads fail closed in report-only mode.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "TOO_MANY_FILES",
+        "DIFF_TOO_LARGE",
+        "DIFF_TRUNCATED"
+      ],
+      "visibly_unreviewed": true
+    },
+    {
+      "scenario_id": "stale_head_and_base",
+      "file": "stale_head_and_base.json",
+      "category": "stale-target",
+      "description": "Pre-review and post-review head/base SHA drift (including provider='none') preserves exact stale-target reason codes and recovers cleanly on a fresh event.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "HEAD_SHA_MISMATCH_PRE",
+        "BASE_SHA_MISMATCH_PRE",
+        "HEAD_SHA_MISMATCH_POST",
+        "BASE_SHA_MISMATCH_POST",
+        "APPROVED"
+      ],
+      "visibly_unreviewed": true
+    },
+    {
+      "scenario_id": "revoked_installation",
+      "file": "revoked_installation.json",
+      "category": "installation-revoked",
+      "description": "Suspended, revoked, or uninstalled GitHub App installation errors (HTTP 401/403/404 and explicit GitHubAPIError) fail closed with GITHUB_API_ERROR.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "GITHUB_API_ERROR"
+      ],
+      "visibly_unreviewed": true
+    },
+    {
+      "scenario_id": "retry_idempotent",
+      "file": "retry_idempotent.json",
+      "category": "idempotency",
+      "description": "Running the same PR head/base twice produces identical verdict, gate decision, comment payload, Markdown, and a single deduped comment (COMMENT_CREATED then COMMENT_UNCHANGED).",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "PASS",
+      "expected_gate_passed": true,
+      "expected_reason_codes": [
+        "APPROVED",
+        "BLOCKING_FINDINGS",
+        "COMMENT_CREATED",
+        "COMMENT_UNCHANGED"
+      ],
+      "visibly_unreviewed": false
+    },
+    {
+      "scenario_id": "missing_output",
+      "file": "missing_output.json",
+      "category": "missing-output",
+      "description": "Empty/truncated/non-JSON provider output and skipped/failed upstream review jobs fail closed with visibly unreviewed report-only output.",
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "simulates_github_approval": false,
+      "expected_verdict": "FAIL",
+      "expected_gate_passed": false,
+      "expected_reason_codes": [
+        "MALFORMED_VERDICT",
+        "PROVIDER_OUTPUT_TRUNCATED",
+        "PROVIDER_ERROR",
+        "UPSTREAM_JOB_SKIPPED",
+        "UPSTREAM_JOB_FAILED"
+      ],
+      "visibly_unreviewed": true
+    }
+  ]
+}
