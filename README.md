@@ -5,7 +5,7 @@ A clean-room, fail-closed, read-only GitHub Actions reusable reviewer gate (`wor
 ## Security Guarantees
 
 - **Pinned trusted engine trust root (never caller or PR code):** The reusable workflows **never** use `github.workflow_ref`, `github.workflow_sha`, arbitrary `gate_ref_override` inputs, or `actions/checkout` of caller code. Every step executes the pinned composite engine action `alliecatowo/claude-review-gate/.github/actions/engine@<IMMUTABLE_40_CHAR_SHA>`, verifies repository/ref/workspace isolation and the exact SHA-256 manifest digest of `src/claude_review_gate/` before import, and runs Python in isolated mode (`python3 -I`). Because the action is resolved directly by GitHub Actions, consumers can run it reliably without cross-repo `GITHUB_TOKEN` checkout failures or checking out PR code.
-- **Read-only core review & gate:** Zero write permissions in `.github/workflows/claude-review-gate.yml` (`preflight` and `gate` run with `permissions: {}`; `review` runs with `contents: read` and `pull-requests: read` only). `GitHubReadOnlyClient` implements HTTP `GET` only, and `AnthropicProvider` sends zero `tools` or `tool_choice`.
+- **Read-only core review & gate:** Zero write permissions in `.github/workflows/claude-review-gate.yml` (`preflight` and `gate` run with `permissions: { contents: read }`; `review` runs with `contents: read` and `pull-requests: read` only). `GitHubReadOnlyClient` implements HTTP `GET` only, and `AnthropicProvider` sends zero `tools` or `tool_choice`.
 - **No untrusted PR code privileges:** Triggers strictly on `pull_request` (never `pull_request_target`). Rejects forks, cross-repository PRs, missing or mismatched repo IDs, draft PRs (by default), non-open PRs, untrusted `author_association` values (only a subset of `OWNER`, `MEMBER`, `COLLABORATOR`), and PRs missing the opt-in label when `opt_in_mode: label`.
 - **Mock and disabled providers can NEVER greenlight enforcement:** `provider: none` (default) and `provider: mock` are non-enforcing (`enforcement_capable = False`) and are rejected across config validation, preflight, review, and the final gate job. Neither can ever produce `verdict: PASS`, `gate_passed: true`, or exit `0` in `enforce` mode.
 - **Provider-neutral interface, Claude first (explicit model required):** Providers plug into `ProviderRegistry` via `ReviewProvider` / `ReviewRequest` / `ProviderCapabilities`. `AnthropicProvider` (`provider: anthropic`) is built in and **requires an explicit pinned `model`** (no implicit default model; empty values and generic aliases such as `auto`, `default`, or `latest` fail closed with `MODEL_REQUIRED` / `INVALID_MODEL`).
@@ -22,7 +22,7 @@ A clean-room, fail-closed, read-only GitHub Actions reusable reviewer gate (`wor
 pull_request (same-repo, trusted author, opted-in; concurrency cancels stale runs on synchronize)
   │
   ├──► [claude-review-gate.yml] (STRICTLY READ-ONLY CORE)
-  │      ├── 1. preflight  permissions: {}, secrets: NONE
+  │      ├── 1. preflight  permissions: { contents: read }, secrets: NONE
   │      │      └─ pinned verified engine action; validates config, explicit model, trust, opt-in
   │      ├── 2. review     needs: preflight, if: eligible == 'true'
   │      │      │          permissions: { contents: read, pull-requests: read }
@@ -30,7 +30,7 @@ pull_request (same-repo, trusted author, opted-in; concurrency cancels stale run
   │      │      └─ live PR pre-check -> full-coverage immutable diff -> read-only provider
   │      │         -> changed-line evidence & dedup validation -> live PR post-check (TOCTOU)
   │      └── 3. gate       needs: [preflight, review], if: always()
-  │             permissions: {}, secrets: NONE
+  │             permissions: { contents: read }, secrets: NONE
   │             └─ enforces exact head, provider capability, blocking count; emits bounded payload
   │
   └──► [claude-review-comment.yml] (SEPARATE OPTIONAL COMMENT PUBLISHER — DEFAULT OFF)
@@ -41,9 +41,9 @@ pull_request (same-repo, trusted author, opted-in; concurrency cancels stale run
 
 | Workflow / Job | `permissions` | Secrets Exposed | Checkout | Purpose |
 | --- | --- | --- | --- | --- |
-| `claude-review-gate.yml` / `preflight` | `{}` | None | None (pinned action) | Validate config, explicit model, event, same-repo trust, and opt-in |
+| `claude-review-gate.yml` / `preflight` | `contents: read` | None | None (pinned action) | Validate config, explicit model, event, same-repo trust, and opt-in |
 | `claude-review-gate.yml` / `review` | `contents: read`, `pull-requests: read` | `ANTHROPIC_API_KEY` (only if `provider == 'anthropic'`) | None (pinned action) | Verify full immutable diff, run read-only review, validate evidence & TOCTOU |
-| `claude-review-gate.yml` / `gate` | `{}` | None | None (pinned action) | Enforce provider capability, exact-head match, blocking count, and exit code |
+| `claude-review-gate.yml` / `gate` | `contents: read` | None | None (pinned action) | Enforce provider capability, exact-head match, blocking count, and exit code |
 | `claude-review-comment.yml` / `publish-comment` | `pull-requests: write` | None | None (pinned action) | Optional, isolated, marker-deduped summary comment (no approvals or merges) |
 
 ---
@@ -139,6 +139,8 @@ Because `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude
    PYTHONPATH=src python3 -m claude_review_gate.cli engine-digest
    ```
 3. Update the pinned `@<ENGINE_SHA>`, `expected_engine_sha`, and `expected_engine_digest` in `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude-review-comment.yml`, then run `PYTHONPATH=src python3 -m unittest discover -s tests -v` (which verifies exact git-commit and digest parity).
+
+The preflight and gate jobs need read access to resolve the pinned engine when this repository is private. Neither job checks out caller code or receives provider credentials.
 
 ## Choosing a provider
 

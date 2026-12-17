@@ -301,8 +301,8 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         self.assertNotIn("gate_ref_override", inputs)
 
         jobs = wf["jobs"]
-        self.assertEqual(jobs["preflight"]["permissions"], {})
-        self.assertEqual(jobs["gate"]["permissions"], {})
+        self.assertEqual(jobs["preflight"]["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["gate"]["permissions"], {"contents": "read"})
         self.assertEqual(jobs["gate"]["if"], "always()")
 
         # Preflight and gate must never reference secrets.

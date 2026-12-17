@@ -82,7 +82,8 @@ jobs:
     name: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read # Resolve this pinned action when hosted in a private repository.
     outputs:
       eligible: ${{ steps.eval.outputs.eligible }}
       reason_code: ${{ steps.eval.outputs.reason_code }}
@@ -153,7 +154,8 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read # Resolve this pinned action when hosted in a private repository.
     outputs:
       verdict: ${{ steps.decide.outputs.verdict }}
       reason_code: ${{ steps.decide.outputs.reason_code }}
