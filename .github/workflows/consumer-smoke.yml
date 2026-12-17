@@ -1,0 +1,39 @@
+name: Consumer smoke
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+concurrency:
+  group: smoke-caller-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  report:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    uses: ./.github/workflows/claude-review-gate.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      mode: report-only
+      opt_in_mode: always-same-repo
+      provider: none
+  verify:
+    needs: report
+    if: always() && needs.report.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require a completed report without any approval
+        env:
+          REPORT: ${{ needs.report.result }}
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          ACTUAL: ${{ needs.report.outputs.expected_head_sha }}
+          VERDICT: ${{ needs.report.outputs.verdict }}
+          REASON: ${{ needs.report.outputs.reason_code }}
+          PASS: ${{ needs.report.outputs.gate_passed }}
+        run: |
+          test "$REPORT" = success
+          test "$ACTUAL" = "$EXPECTED"
+          test "$VERDICT" = FAIL
+          test "$REASON" = PROVIDER_DISABLED
+          test "$PASS" = false
