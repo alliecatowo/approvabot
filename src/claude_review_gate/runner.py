@@ -32,11 +32,15 @@ from .policy import (
 )
 from .prompts import build_system_prompt, build_user_prompt
 from .provider import (
+    CREDENTIAL_KIND_API_KEY,
+    CREDENTIAL_KIND_WIF,
+    CredentialSource,
     DEFAULT_REGISTRY,
     ProviderRegistry,
     ReviewProvider,
     ReviewRequest,
     create_provider,
+    select_credential_source,
 )
 from .sanitize import (
     decode_comment_payload,
@@ -138,6 +142,8 @@ def run_review(
     github_client: GitHubReadOnlyClient,
     provider: ReviewProvider | None = None,
     anthropic_api_key: str = "",
+    anthropic_auth: str = CREDENTIAL_KIND_API_KEY,
+    wif_source: CredentialSource | None = None,
     registry: ProviderRegistry | None = None,
 ) -> ReviewVerdict:
     """Execute read-only, exact-head review with full diff coverage & pre/post TOCTOU checks."""
@@ -161,6 +167,26 @@ def run_review(
             ctx=event_ctx,
             config=config,
         )
+
+    # The WIF pilot is report-only and cannot be routed through a custom provider or registry.
+    if anthropic_auth != CREDENTIAL_KIND_API_KEY or wif_source is not None:
+        if (
+            anthropic_auth != CREDENTIAL_KIND_WIF
+            or config.provider != "anthropic"
+            or config.mode != "report-only"
+            or anthropic_api_key
+            or provider is not None
+            or registry is not None
+            or wif_source is None
+            or getattr(wif_source, "kind", None) != CREDENTIAL_KIND_WIF
+            or not callable(getattr(wif_source, "resolve_bearer", None))
+        ):
+            return _fail_review(
+                reason_code="PROVIDER_NOT_CONFIGURED",
+                reason_detail="Invalid or ambiguous WIF configuration; no credential fallback",
+                ctx=event_ctx,
+                config=config,
+            )
 
     # Fetch live PR state before diffing/reviewing to guard against stale event metadata.
     try:
@@ -205,11 +231,15 @@ def run_review(
             config=config,
         )
 
-    active_provider = provider or create_provider(
-        config.provider,
-        api_key=anthropic_api_key,
-        registry=active_registry,
-    )
+    if anthropic_auth == CREDENTIAL_KIND_WIF:
+        active_provider = create_provider(
+            config.provider,
+            credential_source=select_credential_source(anthropic_auth, wif_source=wif_source),
+        )
+    else:
+        active_provider = provider or create_provider(
+            config.provider, api_key=anthropic_api_key, registry=active_registry
+        )
 
     # Short-circuit disabled provider before touching compare diff or secrets.
     if config.provider == "none" or active_provider.name == "none":
