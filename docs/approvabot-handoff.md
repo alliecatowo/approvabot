@@ -22,7 +22,8 @@ that workflow succeeds. The review workflow runs on the default branch, so look 
 - A skipped report means the trigger conditions did not match. Check the owner, repository and
   base revision. An older head may already have been superseded.
 - A failed report names the stage in the job log. A failure during diff coverage or size can occur
-  before any model request. The patch limit is 12,000 bytes across at most 64 files.
+  before any model request. Check `MAX_PATCH_BYTES` and `MAX_FILES` in the
+  [review adapter](../.github/approvabot/review.py) for the current limits.
 - A failed publication can follow a successful write. Check the PR’s review history for the
   exact head and base before taking further action. Do not replay a write to resolve a timeout.
 
@@ -48,7 +49,7 @@ Exact anchoring drops because a correct finding that used to be lost now appears
 ## Next steps, in order
 
 1. **Live check.** `workflow_run` uses the workflow on `main`, so this is only possible after merge. The PR
-   that adds this code is over the 12,000-byte diff limit, so ApprovaBot will not review it.
+   that adds this code is over the configured diff limit, so ApprovaBot will not review it.
    As the owner, open a non-draft PR that edits only `evaluation/live_fixture.py`. Push one commit at a
    time and wait for the review after each:
 
@@ -62,13 +63,12 @@ Exact anchoring drops because a correct finding that used to be lost now appears
    In the browser, also check that a suggestion shows the right one-line diff, that nothing pinged or
    linked unexpectedly, and that the PR still needs its normal human review. The model may word or miss
    a finding differently, so judge placement and repetition first. Close the PR without merging.
-2. **Lone comments.** Each eligible revision pair gets at most one overview. A follow-up with nothing new
-   still posts an overview as the receipt for that head. If that is noisy in practice, edit the previous
-   review body instead; line comments must stay where they are.
+2. **Follow-up reviews.** A successful review posts one overview for the combination of PR
+   number, head commit and base commit. A new head gets its own overview even if no findings
+   changed. Repeating the same combination skips publication.
 3. **Say when no review happened.** A failed run leaves nothing on the PR. Have the publisher post a fixed
    sentence chosen from a short list (diff too large, output cut off, provider refused) once per head.
-   Two causes to expect: `MAX_PATCH_BYTES` is 12,000, and the secret filter rejects any diff containing
-   ordinary text such as "Bearer authentication".
+   Common causes include an oversized patch and a match in the secret filter.
 4. **Record a real run.** `score.request(case)` returns the exact prompts. Save replies with
    `provenance: recorded`, `model`, `prompt_sha256` and `date`, then use `score.compare`. Record before and
    after any prompt, context or model change. Sixteen cases show regressions, not small gains.
