@@ -139,3 +139,7 @@ Because `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude
    PYTHONPATH=src python3 -m claude_review_gate.cli engine-digest
    ```
 3. Update the pinned `@<ENGINE_SHA>`, `expected_engine_sha`, and `expected_engine_digest` in `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude-review-comment.yml`, then run `PYTHONPATH=src python3 -m unittest discover -s tests -v` (which verifies exact git-commit and digest parity).
+
+## Choosing a provider
+
+See the [reviewer comparison and authentication matrix](docs/research.md) for CI setup, supported credentials, coverage limits and rollout tests.
