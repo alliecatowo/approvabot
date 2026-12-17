@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +17,7 @@ from .models import (
     MODEL_ID_RE,
     VERDICT_SCHEMA_VERSION,
 )
+from .sanitize import MAX_ERROR_DETAIL_CHARS, sanitize_error_detail
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,124 @@ class MockProvider:
         )
 
 
+_ANTHROPIC_ENDPOINT_ERROR = (
+    "Unsupported Anthropic endpoint URL; expected https://api.anthropic.com/v1/messages"
+)
+
+
+class _ResponseTooLargeError(Exception):
+    """Raised when an Anthropic API response exceeds the configured byte cap."""
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail closed on HTTP 3xx redirects without following or reading the response body."""
+
+    @staticmethod
+    def _close_fp(fp: Any) -> None:
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        self._close_fp(fp)
+        raise urllib.error.HTTPError(
+            req.full_url, code, "HTTP redirects are not allowed", headers, None
+        )
+
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+    ) -> Any:
+        self._close_fp(fp)
+        raise urllib.error.HTTPError(
+            req.full_url, code, "HTTP redirects are not allowed", headers, None
+        )
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _validate_anthropic_endpoint(endpoint: str) -> str:
+    """Strictly validate and canonicalize the Anthropic Messages endpoint URL."""
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError(_ANTHROPIC_ENDPOINT_ERROR)
+    if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in endpoint):
+        raise ValueError(_ANTHROPIC_ENDPOINT_ERROR)
+    if "?" in endpoint or "#" in endpoint:
+        raise ValueError(_ANTHROPIC_ENDPOINT_ERROR)
+
+    try:
+        parsed = urllib.parse.urlsplit(endpoint)
+        port = parsed.port
+    except ValueError:
+        raise ValueError(_ANTHROPIC_ENDPOINT_ERROR) from None
+
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.hostname != "api.anthropic.com"
+        or port not in (None, 443)
+        or parsed.netloc.lower() not in {"api.anthropic.com", "api.anthropic.com:443"}
+        or parsed.path != "/v1/messages"
+        or parsed.query != ""
+        or parsed.fragment != ""
+    ):
+        raise ValueError(_ANTHROPIC_ENDPOINT_ERROR)
+
+    return AnthropicProvider.ENDPOINT
+
+
+def _content_length_exceeds(headers: Any, max_bytes: int) -> bool:
+    """Return True if any Content-Length header specifies a base-10 integer > max_bytes."""
+    if headers is None:
+        return False
+    values: list[Any] = []
+    if hasattr(headers, "get_all"):
+        raw_all = headers.get_all("Content-Length")
+        if raw_all:
+            values.extend(raw_all)
+    elif isinstance(headers, dict):
+        for key, val in headers.items():
+            if isinstance(key, str) and key.lower() == "content-length" and val is not None:
+                values.append(val)
+    elif hasattr(headers, "get"):
+        val = headers.get("Content-Length")
+        if val is None:
+            val = headers.get("content-length")
+        if val is not None:
+            values.append(val)
+
+    max_digits = len(str(max_bytes))
+    for raw in values:
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            if raw > max_bytes:
+                return True
+        elif isinstance(raw, str):
+            cleaned = raw.strip()
+            if cleaned.isascii() and cleaned.isdigit():
+                stripped = cleaned.lstrip("0")
+                if stripped and (
+                    len(stripped) > max_digits or int(stripped, 10) > max_bytes
+                ):
+                    return True
+    return False
+
+
 class AnthropicProvider:
     """Strictly read-only Anthropic Messages API provider (Claude first, explicit model required)."""
 
@@ -177,6 +298,7 @@ class AnthropicProvider:
     )
     ENDPOINT = "https://api.anthropic.com/v1/messages"
     API_VERSION = "2023-06-01"
+    MAX_RESPONSE_BYTES = 1_048_576
 
     def __init__(
         self,
@@ -184,19 +306,56 @@ class AnthropicProvider:
         *,
         endpoint: str = ENDPOINT,
         timeout_seconds: float = 45.0,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
         opener: Callable[[urllib.request.Request, float], tuple[int, bytes]] | None = None,
     ) -> None:
-        if not endpoint.startswith("https://api.anthropic.com/"):
-            raise ValueError(f"Unsupported Anthropic endpoint URL: {endpoint!r}")
-        self._api_key = api_key.strip()
-        self._endpoint = endpoint
+        self._endpoint = _validate_anthropic_endpoint(endpoint)
+        if (
+            isinstance(max_response_bytes, bool)
+            or not isinstance(max_response_bytes, int)
+            or max_response_bytes < 1
+            or max_response_bytes > self.MAX_RESPONSE_BYTES
+        ):
+            raise ValueError(
+                f"max_response_bytes must be an integer between 1 and {self.MAX_RESPONSE_BYTES}"
+            )
+        self._api_key = api_key.strip() if isinstance(api_key, str) else ""
         self._timeout_seconds = timeout_seconds
+        self._max_response_bytes = max_response_bytes
         self._opener = opener or self._default_opener
 
-    @staticmethod
-    def _default_opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read()
+    def _open_bounded(
+        self,
+        opener: urllib.request.OpenerDirector,
+        req: urllib.request.Request,
+        timeout: float,
+    ) -> tuple[int, bytes]:
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                status_raw = getattr(resp, "status", None)
+                status = int(status_raw if status_raw is not None else resp.getcode())
+                if 300 <= status < 400:
+                    return status, b""
+                if _content_length_exceeds(getattr(resp, "headers", None), self._max_response_bytes):
+                    raise _ResponseTooLargeError(
+                        f"Anthropic API response exceeded maximum size ({self._max_response_bytes} bytes)"
+                    )
+                body = resp.read(self._max_response_bytes + 1)
+                if len(body) > self._max_response_bytes:
+                    raise _ResponseTooLargeError(
+                        f"Anthropic API response exceeded maximum size ({self._max_response_bytes} bytes)"
+                    )
+                return status, body
+        except urllib.error.HTTPError as exc:
+            try:
+                exc.close()
+            except Exception:
+                pass
+            raise
+
+    def _default_opener(self, req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        return self._open_bounded(opener, req, timeout)
 
     def review(self, request: ReviewRequest) -> ProviderResponse:
         model = request.model.strip()
@@ -216,6 +375,16 @@ class AnthropicProvider:
                 raw_text="",
                 reason_code="PROVIDER_NOT_CONFIGURED",
                 reason_detail="ANTHROPIC_API_KEY is missing or empty; failing closed",
+                provider_name=self.name,
+                model=model,
+            )
+
+        if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in self._api_key):
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="PROVIDER_NOT_CONFIGURED",
+                reason_detail="ANTHROPIC_API_KEY contains invalid characters; failing closed",
                 provider_name=self.name,
                 model=model,
             )
@@ -246,20 +415,73 @@ class AnthropicProvider:
         try:
             status, resp_bytes = self._opener(req, timeout)
         except urllib.error.HTTPError as exc:
+            try:
+                exc.close()
+            except Exception:
+                pass
+            if isinstance(exc.code, int) and not isinstance(exc.code, bool) and 300 <= exc.code < 400:
+                detail = f"Anthropic API redirect rejected (HTTP {exc.code})"
+            else:
+                detail = f"Anthropic API returned HTTP {exc.code}"
             return ProviderResponse(
                 ok=False,
                 raw_text="",
                 reason_code="PROVIDER_ERROR",
-                reason_detail=f"Anthropic API returned HTTP {exc.code}",
+                reason_detail=detail,
                 provider_name=self.name,
                 model=model,
             )
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except _ResponseTooLargeError:
             return ProviderResponse(
                 ok=False,
                 raw_text="",
                 reason_code="PROVIDER_ERROR",
-                reason_detail=f"Anthropic API request failed: {exc}",
+                reason_detail=(
+                    f"Anthropic API response exceeded maximum size ({self._max_response_bytes} bytes)"
+                ),
+                provider_name=self.name,
+                model=model,
+            )
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+            is_timeout = isinstance(exc, TimeoutError) or (
+                isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
+            )
+            prefix = (
+                "Anthropic API request timed out: "
+                if is_timeout
+                else "Anthropic API request failed: "
+            )
+            safe_err = sanitize_error_detail(
+                str(exc),
+                secrets=(self._api_key,),
+                max_chars=MAX_ERROR_DETAIL_CHARS - len(prefix),
+                fallback="timed out" if is_timeout else type(exc).__name__,
+            )
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="PROVIDER_ERROR",
+                reason_detail=f"{prefix}{safe_err}",
+                provider_name=self.name,
+                model=model,
+            )
+
+        if isinstance(status, bool) or not isinstance(status, int):
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="PROVIDER_ERROR",
+                reason_detail="Anthropic API returned invalid HTTP status",
+                provider_name=self.name,
+                model=model,
+            )
+
+        if 300 <= status < 400:
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="PROVIDER_ERROR",
+                reason_detail=f"Anthropic API redirect rejected (HTTP {status})",
                 provider_name=self.name,
                 model=model,
             )
@@ -274,9 +496,31 @@ class AnthropicProvider:
                 model=model,
             )
 
+        if not isinstance(resp_bytes, (bytes, bytearray)):
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="PROVIDER_ERROR",
+                reason_detail="Anthropic API response body was not bytes",
+                provider_name=self.name,
+                model=model,
+            )
+
+        if len(resp_bytes) > self._max_response_bytes:
+            return ProviderResponse(
+                ok=False,
+                raw_text="",
+                reason_code="PROVIDER_ERROR",
+                reason_detail=(
+                    f"Anthropic API response exceeded maximum size ({self._max_response_bytes} bytes)"
+                ),
+                provider_name=self.name,
+                model=model,
+            )
+
         try:
             resp_json = json.loads(resp_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             return ProviderResponse(
                 ok=False,
                 raw_text="",

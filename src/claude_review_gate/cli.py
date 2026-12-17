@@ -29,6 +29,7 @@ from .runner import (
     run_review,
     write_github_output,
 )
+from .sanitize import sanitize_error_detail
 
 
 def _parse_bool(raw: str, *, default: bool = False) -> bool:
@@ -290,7 +291,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_engine_digest()
         return 1
     except Exception as exc:  # pragma: no cover - fail closed safety net
-        print(f"[{args.command}] fatal error (failing closed): {exc}", file=sys.stderr)
+        safe_exc = sanitize_error_detail(
+            str(exc),
+            secrets=(
+                os.environ.get("ANTHROPIC_API_KEY", ""),
+                os.environ.get("GITHUB_TOKEN", ""),
+            ),
+            fallback=type(exc).__name__,
+        )
+        print(f"[{args.command}] fatal error (failing closed): {safe_exc}", file=sys.stderr)
         return 1
 
 

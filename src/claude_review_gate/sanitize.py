@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import urllib.parse
 from typing import Any, Collection, Sequence
 
 from .models import (
@@ -34,8 +35,9 @@ MAX_COMMENT_PAYLOAD_B64_LEN = 32_768
 MAX_COMMENT_PAYLOAD_JSON_BYTES = 24_000
 MAX_RENDERED_FINDINGS = 25
 MAX_COMMENT_BODY_CHARS = 16_000
+MAX_ERROR_DETAIL_CHARS = 240
 
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _BIDI_CHARS_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _SECRET_PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
@@ -44,6 +46,8 @@ _SECRET_PATTERNS = (
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"),
 )
+_URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s?#]+(?=@)")
+_API_KEY_HEADER_RE = re.compile(r"(?i)\bx-api-key\s*[:=]\s*['\"]?[^\s,;\"'\r\n]+['\"]?")
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_`-])@([A-Za-z0-9](?:[A-Za-z0-9_/-]{0,62}[A-Za-z0-9])?)")
@@ -84,6 +88,50 @@ def redact_secrets(text: str) -> str:
     cleaned = text
     for pattern in _SECRET_PATTERNS:
         cleaned = pattern.sub("[REDACTED]", cleaned)
+    return cleaned
+
+
+def sanitize_error_detail(
+    text: str,
+    *,
+    secrets: Sequence[str] = (),
+    max_chars: int = MAX_ERROR_DETAIL_CHARS,
+    fallback: str = "",
+) -> str:
+    """Sanitize, redact, collapse to a single line, and bound an error detail string."""
+    candidates_set: set[str] = set()
+    for raw in secrets:
+        if not isinstance(raw, str) or not raw:
+            continue
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        candidates_set.add(raw)
+        candidates_set.add(stripped)
+        quoted = urllib.parse.quote(stripped, safe="")
+        if quoted:
+            candidates_set.add(quoted)
+    secret_candidates = sorted(candidates_set, key=len, reverse=True)
+
+    def _clean(value: str) -> str:
+        cleaned = value
+        for secret in secret_candidates:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+        cleaned = _strip_unsafe_chars(cleaned)
+        for secret in secret_candidates:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+        cleaned = redact_secrets(cleaned)
+        cleaned = _URL_USERINFO_RE.sub("[REDACTED]", cleaned)
+        cleaned = _API_KEY_HEADER_RE.sub("x-api-key: [REDACTED]", cleaned)
+        return _WS_RE.sub(" ", cleaned).strip()
+
+    cleaned = _clean(text if isinstance(text, str) else "")
+    if not cleaned and fallback:
+        cleaned = _clean(fallback if isinstance(fallback, str) else "")
+
+    effective_max = max(4, max_chars)
+    if len(cleaned) > effective_max:
+        cleaned = cleaned[: effective_max - 3].rstrip() + "..."
     return cleaned
 
 
