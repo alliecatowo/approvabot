@@ -9,11 +9,13 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from .anthropic_wif import MAX_IDENTITY_TOKEN_CHARS, WifConfig, WifCredentialSource, WifTokenExchanger
 from .comment import GitHubCommentClient
 from .github_api import GitHubReadOnlyClient
 from .integrity import compute_engine_digest
 from .models import GateConfig
 from .policy import context_from_github_event, parse_allowed_associations
+from .provider import CREDENTIAL_KIND_API_KEY, CREDENTIAL_KIND_WIF
 from .runner import (
     append_step_summary,
     build_review_comment_payload_b64,
@@ -102,6 +104,35 @@ def _cmd_preflight() -> int:
     return 0 if result.config_valid else 1
 
 
+def _identity_token() -> str:
+    """Read only the short-lived JWT explicitly supplied by a trusted parent job."""
+    token = os.environ.get("ANTHROPIC_IDENTITY_TOKEN", "")
+    return token if len(token) <= MAX_IDENTITY_TOKEN_CHARS else ""
+
+
+def _wif_source() -> WifCredentialSource:
+    # Reject ambiguity by name, without loading any competing credential values.
+    forbidden = {
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
+        "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    }
+    if forbidden.intersection(os.environ):
+        raise ValueError("Remove conflicting Anthropic credential settings for WIF")
+    cfg = WifConfig(
+        federation_rule_id=os.environ.get("ANTHROPIC_FEDERATION_RULE_ID", ""),
+        organization_id=os.environ.get("ANTHROPIC_ORGANIZATION_ID", ""),
+        service_account_id=os.environ.get("ANTHROPIC_SERVICE_ACCOUNT_ID", ""),
+        workspace_id=os.environ.get("ANTHROPIC_WORKSPACE_ID", ""),
+    )
+    if (
+        not re.fullmatch(r"fdrl_[A-Za-z0-9]+", cfg.federation_rule_id)
+        or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", cfg.organization_id)
+        or (cfg.service_account_id and not re.fullmatch(r"svac_[A-Za-z0-9]+", cfg.service_account_id))
+    ):
+        raise ValueError("Invalid Anthropic WIF identifiers")
+    return WifCredentialSource(WifTokenExchanger(cfg, _identity_token))
+
+
 def _cmd_review() -> int:
     config = _config_from_env()
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
@@ -111,7 +142,11 @@ def _cmd_review() -> int:
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     github_token = os.environ.get("GITHUB_TOKEN", "")
     github_api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
-    anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+    auth = os.environ.get("CLAUDE_GATE_ANTHROPIC_AUTH", CREDENTIAL_KIND_API_KEY)
+    if auth not in (CREDENTIAL_KIND_API_KEY, CREDENTIAL_KIND_WIF):
+        raise ValueError("Unknown Anthropic authentication mode")
+    wif_source = _wif_source() if auth == CREDENTIAL_KIND_WIF else None
+    anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY", "") if auth == CREDENTIAL_KIND_API_KEY else ""
 
     payload = load_event_payload(event_path)
     event_ctx = context_from_github_event(event_name, repository, payload)
@@ -126,6 +161,8 @@ def _cmd_review() -> int:
         config=config,
         github_client=client,
         anthropic_api_key=anthropic_api_key,
+        anthropic_auth=auth,
+        wif_source=wif_source,
     )
 
     reviewed_base_sha = verdict.base_sha if verdict.exact_head_verified else ""
@@ -291,6 +328,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_engine_digest()
         return 1
     except Exception as exc:  # pragma: no cover - fail closed safety net
+        if args.command == "review" and os.environ.get(
+            "CLAUDE_GATE_ANTHROPIC_AUTH", CREDENTIAL_KIND_API_KEY
+        ) != CREDENTIAL_KIND_API_KEY:
+            # Never serialize an exception from an identity supplier or load an ambient key.
+            print("[review] fatal error in credentialed review (failing closed)", file=sys.stderr)
+            return 1
         safe_exc = sanitize_error_detail(
             str(exc),
             secrets=(
