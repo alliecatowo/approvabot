@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0",
+  "scenario": "fresh-recovered",
+  "repository": "example-org/sample-service",
+  "pr_number": 42,
+  "expected_base_sha": "1111000011110000111100001111000011110000",
+  "reviewed_base_sha": "1111000011110000111100001111000011110000",
+  "live_base_sha": "1111000011110000111100001111000011110000",
+  "expected_head_sha": "bbbb3333bbbb3333bbbb3333bbbb3333bbbb3333",
+  "reviewed_head_sha": "bbbb3333bbbb3333bbbb3333bbbb3333bbbb3333",
+  "live_head_sha": "bbbb3333bbbb3333bbbb3333bbbb3333bbbb3333",
+  "verdict": "PASS",
+  "reason_code": "APPROVED",
+  "reason_detail": "Fresh review verified on live head bbbb3333bbbb with zero findings. Report-only mode is informational and NOT a GitHub approval.",
+  "enforcement_mode": "report-only",
+  "gate_passed": true,
+  "exact_head_verified": true,
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-5-20250929",
+  "reviewer_identity": {
+    "app_slug": "approvabot-sandbox",
+    "bot_login": "approvabot-sandbox[bot]",
+    "trust_zone": "read-only-preview",
+    "non_approval_notice": "Report-only preview. Does not approve or merge pull requests; required human reviews and branch protections remain enforced."
+  },
+  "source_links_base": "https://github.com/example-org/sample-service",
+  "summary": "Fresh defensive review passed on exact live head bbbb3333bbbb after remediation with zero findings. Report-only preview only: does not approve or merge the pull request.",
+  "deduplicated_count": 0,
+  "findings": [],
+  "blocking_count": 0,
+  "total_findings": 0,
+  "report_sha256": "65a19f6f99e409ff32581707221f6a0bce82a4131c84b56b576939f6c6847392"
+}

@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "scenario": "stale-head",
+  "repository": "example-org/sample-service",
+  "pr_number": 42,
+  "expected_base_sha": "1111000011110000111100001111000011110000",
+  "reviewed_base_sha": "1111000011110000111100001111000011110000",
+  "live_base_sha": "1111000011110000111100001111000011110000",
+  "expected_head_sha": "aaaa2222aaaa2222aaaa2222aaaa2222aaaa2222",
+  "reviewed_head_sha": "aaaa2222aaaa2222aaaa2222aaaa2222aaaa2222",
+  "live_head_sha": "bbbb3333bbbb3333bbbb3333bbbb3333bbbb3333",
+  "verdict": "FAIL",
+  "reason_code": "HEAD_SHA_MISMATCH_PRE",
+  "reason_detail": "STALE REPORT: Pull request head advanced from aaaa2222aaaa to live head bbbb3333bbbb. Generate a fresh report for the live head.",
+  "enforcement_mode": "report-only",
+  "gate_passed": false,
+  "exact_head_verified": false,
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-5-20250929",
+  "reviewer_identity": {
+    "app_slug": "approvabot-sandbox",
+    "bot_login": "approvabot-sandbox[bot]",
+    "trust_zone": "read-only-preview",
+    "non_approval_notice": "Report-only preview. Does not approve or merge pull requests; required human reviews and branch protections remain enforced."
+  },
+  "source_links_base": "https://github.com/example-org/sample-service",
+  "summary": "STALE REPORT: This review analyzed superseded head aaaa2222aaaa, but the live pull request head is now bbbb3333bbbb. Re-run review generation against the live head before relying on this report.",
+  "recovery_hint": "python3 scripts/approvabot-preview-generate.py --scenario fresh-recovered --output ACTIVE_REPORT_PATH",
+  "deduplicated_count": 0,
+  "findings": [
+    {
+      "severity": "high",
+      "category": "security",
+      "file": "src/service/account_lookup.py",
+      "line": 64,
+      "side": "RIGHT",
+      "title": "Interpolated SQL filter in account lookup query",
+      "evidence": "cursor.execute(f\"SELECT id, status FROM accounts WHERE org_slug = '{org_slug}'\")",
+      "description": "Building the SQL WHERE clause with string interpolation allows untrusted org_slug input to alter query semantics or expose cross-tenant account records.",
+      "recommendation": "Pass org_slug as a bound query parameter: cursor.execute(\"SELECT id, status FROM accounts WHERE org_slug = %s\", (org_slug,))."
+    }
+  ],
+  "blocking_count": 1,
+  "total_findings": 1,
+  "report_sha256": "d62713b18a0cd9a586fdbba7ffc85c94155d6bcd5795f91bd04dfca36a13325f"
+}
