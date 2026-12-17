@@ -61,11 +61,11 @@ jobs:
     steps:
       - name: Publish deduplicated sanitized PR summary comment (no approvals or merges)
         id: publish
-        uses: alliecatowo/claude-review-gate/.github/actions/engine@721f0a11af1e8e8923428980f1daa5fc662540e9
+        uses: alliecatowo/claude-review-gate/.github/actions/engine@98feb5ba0b8ea5edc79d46172f7e26d91336125c
         with:
           command: "publish-comment"
-          expected_engine_sha: "721f0a11af1e8e8923428980f1daa5fc662540e9"
-          expected_engine_digest: "a059eeb45b14fe8b15007843c03ba09b2c0096f63311ca56126f70b0698863f2"
+          expected_engine_sha: "98feb5ba0b8ea5edc79d46172f7e26d91336125c"
+          expected_engine_digest: "1410c267fb04f8337669b30fd021e957a072f8fc3fba55873128021449990229"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLAUDE_GATE_PUBLISH_COMMENT: ${{ inputs.publish_comment }}
