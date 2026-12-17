@@ -113,7 +113,9 @@ def _cmd_review() -> int:
     anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY", "")
 
     payload = load_event_payload(event_path)
-    expected_head_sha = context_from_github_event(event_name, repository, payload).head_sha
+    event_ctx = context_from_github_event(event_name, repository, payload)
+    expected_head_sha = event_ctx.head_sha
+    expected_base_sha = event_ctx.base_sha
 
     client = GitHubReadOnlyClient(token=github_token, api_url=github_api_url)
     verdict = run_review(
@@ -125,9 +127,11 @@ def _cmd_review() -> int:
         anthropic_api_key=anthropic_api_key,
     )
 
+    reviewed_base_sha = verdict.base_sha if verdict.exact_head_verified else ""
     comment_payload_b64 = build_review_comment_payload_b64(
         verdict,
         expected_head_sha=expected_head_sha,
+        expected_base_sha=expected_base_sha,
         enforcement_mode=config.mode,
     )
 
@@ -137,6 +141,7 @@ def _cmd_review() -> int:
             "verdict": verdict.verdict,
             "reason_code": verdict.reason_code,
             "reviewed_head_sha": verdict.reviewed_head_sha,
+            "reviewed_base_sha": reviewed_base_sha,
             "exact_head_verified": "true" if verdict.exact_head_verified else "false",
             "blocking_count": str(verdict.blocking_count),
             "findings_count": str(len(verdict.findings)),
@@ -175,10 +180,12 @@ def _cmd_gate() -> int:
         preflight_eligible=preflight_eligible,
         preflight_reason_code=os.environ.get("PREFLIGHT_REASON_CODE", "").strip(),
         expected_head_sha=os.environ.get("EXPECTED_HEAD_SHA", "").strip(),
+        expected_base_sha=os.environ.get("EXPECTED_BASE_SHA", "").strip(),
         review_result=os.environ.get("REVIEW_RESULT", "").strip(),
         review_verdict=os.environ.get("REVIEW_VERDICT", "").strip(),
         review_reason_code=os.environ.get("REVIEW_REASON_CODE", "").strip(),
         reviewed_head_sha=os.environ.get("REVIEWED_HEAD_SHA", "").strip(),
+        reviewed_base_sha=os.environ.get("REVIEWED_BASE_SHA", "").strip(),
         exact_head_verified=_parse_bool(os.environ.get("EXACT_HEAD_VERIFIED", "false")),
         blocking_count=blocking_count,
         review_provider=os.environ.get("REVIEW_PROVIDER", "").strip(),
@@ -200,6 +207,8 @@ def _cmd_gate() -> int:
             "reason_code": decision.reason_code,
             "reviewed_head_sha": decision.reviewed_head_sha,
             "expected_head_sha": decision.expected_head_sha,
+            "reviewed_base_sha": decision.reviewed_base_sha,
+            "expected_base_sha": decision.expected_base_sha,
             "enforcement_mode": decision.enforcement_mode,
             "gate_passed": "true" if decision.gate_passed else "false",
             "comment_payload_b64": comment_payload_b64,

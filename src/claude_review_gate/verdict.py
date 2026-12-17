@@ -61,6 +61,15 @@ def _fail_verdict(
     )
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON key: {key!r}")
+        obj[key] = value
+    return obj
+
+
 def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     """Parse raw JSON object or a single fenced json block with zero surrounding prose."""
     if not isinstance(raw_text, str):
@@ -77,8 +86,8 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
         candidate = match.group(1).strip()
 
     try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError:
+        parsed = json.loads(candidate, object_pairs_hook=_reject_duplicate_json_keys)
+    except (json.JSONDecodeError, ValueError):
         return None
 
     return parsed if isinstance(parsed, dict) else None
@@ -175,6 +184,20 @@ def parse_and_validate_verdict(
             **common,
         )
 
+    if not is_valid_sha(expected_base_sha):
+        return _fail_verdict(
+            reason_code="INVALID_BASE_SHA",
+            reason_detail=f"Expected base SHA is invalid: {expected_base_sha!r}",
+            **common,
+        )
+
+    if expected_base_sha == expected_head_sha:
+        return _fail_verdict(
+            reason_code="EMPTY_DIFF",
+            reason_detail="Expected base SHA equals expected head SHA",
+            **common,
+        )
+
     data = _extract_json_object(raw_text)
     if data is None:
         return _fail_verdict(
@@ -216,6 +239,19 @@ def parse_and_validate_verdict(
             reviewed_head_sha=reviewed_head_sha,
             **common,
         )
+
+    if "reviewed_base_sha" in data:
+        reviewed_base_sha = data.get("reviewed_base_sha")
+        if not is_valid_sha(reviewed_base_sha) or reviewed_base_sha != expected_base_sha:
+            return _fail_verdict(
+                reason_code="BASE_SHA_MISMATCH_VERDICT",
+                reason_detail=(
+                    f"Verdict reviewed_base_sha {reviewed_base_sha!r} does not match "
+                    f"expected base SHA {expected_base_sha}"
+                ),
+                reviewed_head_sha=reviewed_head_sha,
+                **common,
+            )
 
     raw_verdict = data.get("verdict")
     if not isinstance(raw_verdict, str) or raw_verdict not in VALID_VERDICTS:

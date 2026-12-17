@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 
 TRUSTED_ENGINE_REPOSITORY = "alliecatowo/claude-review-gate"
+DEFAULT_COMMENT_PUBLISHER_LOGIN = "github-actions[bot]"
+DEFAULT_COMMENT_PUBLISHER_APP_SLUG = "github-actions"
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -198,6 +200,8 @@ class GateDecision:
     gate_passed: bool
     reviewed_head_sha: str
     expected_head_sha: str
+    expected_base_sha: str = ""
+    reviewed_base_sha: str = ""
     provider: str = ""
     model: str = ""
 
@@ -211,6 +215,8 @@ class CommentPayload:
     pr_number: int
     expected_head_sha: str
     reviewed_head_sha: str
+    expected_base_sha: str
+    reviewed_base_sha: str
     verdict: str
     reason_code: str
     enforcement_mode: str

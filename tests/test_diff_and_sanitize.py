@@ -396,6 +396,8 @@ class TestEvidenceValidationAndSanitization(unittest.TestCase):
             pr_number=42,
             expected_head_sha=HEAD,
             reviewed_head_sha=HEAD,
+            expected_base_sha=BASE,
+            reviewed_base_sha=BASE,
             verdict="FAIL",
             reason_code="BLOCKING_FINDINGS",
             enforcement_mode="enforce",
@@ -425,12 +427,15 @@ class TestEvidenceValidationAndSanitization(unittest.TestCase):
         decoded = decode_comment_payload(encoded)
         self.assertEqual(decoded.repository, "acme/widget")
         self.assertEqual(decoded.pr_number, 42)
+        self.assertEqual(decoded.expected_base_sha, BASE)
+        self.assertEqual(decoded.reviewed_base_sha, BASE)
         self.assertEqual(len(decoded.findings), 1)
 
         rendered = render_pr_comment_markdown(decoded)
         marker = build_comment_marker("acme/widget", 42)
         self.assertEqual(rendered.count(marker), 1)
         self.assertTrue(rendered.startswith(marker))
+        self.assertIn(BASE, rendered)
         self.assertNotIn("@everyone", rendered)
         self.assertIn("never approves or merges", rendered)
 

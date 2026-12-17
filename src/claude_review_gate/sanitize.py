@@ -5,16 +5,24 @@ from __future__ import annotations
 import base64
 import json
 import re
-from typing import Any, Sequence
+from typing import Any, Collection, Sequence
 
 from .models import (
+    ALLOWED_MODES,
+    BLOCKING_SEVERITIES,
     COMMENT_PAYLOAD_SCHEMA_VERSION,
+    DISALLOWED_MODEL_ALIASES,
+    ENFORCEMENT_CAPABLE_PROVIDERS,
+    MODEL_ID_RE,
     REPO_RE,
     SEVERITY_RANK,
+    SHA_RE,
     VALID_CATEGORIES,
     VALID_SEVERITIES,
     VALID_SIDES,
     VALID_VERDICTS,
+    VERDICT_FAIL,
+    VERDICT_PASS,
     CommentPayload,
     Finding,
     GateDecision,
@@ -40,6 +48,29 @@ _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_`-])@([A-Za-z0-9](?:[A-Za-z0-9_/-]{0,62}[A-Za-z0-9])?)")
 _WS_RE = re.compile(r"\s+")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON key rejected: {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _is_sha(value: str) -> bool:
+    return isinstance(value, str) and bool(SHA_RE.fullmatch(value))
+
+
+def _is_explicit_model_id(value: str) -> bool:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered in DISALLOWED_MODEL_ALIASES or lowered.endswith("-latest"):
+        return False
+    return bool(MODEL_ID_RE.fullmatch(cleaned))
 
 
 def _strip_unsafe_chars(text: str) -> str:
@@ -170,6 +201,134 @@ def build_comment_marker(repository: str, pr_number: int) -> str:
     return f"<!-- claude-review-gate:summary:v1 repo={repo} pr={pr_number} -->"
 
 
+def is_valid_comment_marker_leading(body: Any, marker: str) -> bool:
+    """Return True only when marker is the exact standalone first line at index 0."""
+    if not isinstance(body, str) or not marker:
+        return False
+    first_line = body.replace("\r\n", "\n").split("\n", 1)[0]
+    return first_line == marker
+
+
+def validate_comment_payload(
+    payload: CommentPayload,
+    *,
+    require_final: bool = True,
+    enforcement_capable_providers: Collection[str] = ENFORCEMENT_CAPABLE_PROVIDERS,
+) -> None:
+    """Strictly validate CommentPayload consistency and completeness; raise ValueError on flaw."""
+    if payload.schema_version != COMMENT_PAYLOAD_SCHEMA_VERSION:
+        raise ValueError(f"Unsupported comment payload schema_version: {payload.schema_version!r}")
+    if not REPO_RE.fullmatch(payload.repository):
+        raise ValueError(f"Invalid repository in comment payload: {payload.repository!r}")
+    if isinstance(payload.pr_number, bool) or not isinstance(payload.pr_number, int) or payload.pr_number <= 0:
+        raise ValueError(f"Invalid pr_number in comment payload: {payload.pr_number!r}")
+
+    if not _is_sha(payload.expected_head_sha):
+        raise ValueError(f"Invalid expected_head_sha in comment payload: {payload.expected_head_sha!r}")
+    if not _is_sha(payload.expected_base_sha):
+        raise ValueError(f"Invalid expected_base_sha in comment payload: {payload.expected_base_sha!r}")
+    if payload.expected_head_sha == payload.expected_base_sha:
+        raise ValueError("expected_head_sha and expected_base_sha must differ in comment payload")
+
+    if payload.reviewed_head_sha and not _is_sha(payload.reviewed_head_sha):
+        raise ValueError(f"Invalid reviewed_head_sha in comment payload: {payload.reviewed_head_sha!r}")
+    if payload.reviewed_base_sha and not _is_sha(payload.reviewed_base_sha):
+        raise ValueError(f"Invalid reviewed_base_sha in comment payload: {payload.reviewed_base_sha!r}")
+    if (
+        payload.reviewed_head_sha
+        and payload.reviewed_base_sha
+        and payload.reviewed_head_sha == payload.reviewed_base_sha
+    ):
+        raise ValueError("reviewed_head_sha and reviewed_base_sha must differ in comment payload")
+
+    if payload.verdict not in VALID_VERDICTS:
+        raise ValueError(f"Invalid verdict in comment payload: {payload.verdict!r}")
+    if not isinstance(payload.gate_passed, bool):
+        raise ValueError("gate_passed in comment payload must be boolean")
+    if payload.enforcement_mode not in ALLOWED_MODES:
+        raise ValueError(f"Invalid enforcement_mode in comment payload: {payload.enforcement_mode!r}")
+    if not payload.reason_code.strip():
+        raise ValueError("reason_code must be non-empty in comment payload")
+    if not payload.summary.strip():
+        raise ValueError("summary must be non-empty in comment payload")
+
+    provider = payload.provider.strip().lower()
+    if not provider:
+        raise ValueError("provider must be non-empty in comment payload")
+
+    for field_name, val in (
+        ("blocking_count", payload.blocking_count),
+        ("total_findings", payload.total_findings),
+        ("deduplicated_count", payload.deduplicated_count),
+    ):
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise ValueError(f"Invalid {field_name} in comment payload: {val!r}")
+
+    if len(payload.findings) > MAX_RENDERED_FINDINGS:
+        raise ValueError("Too many findings in comment payload")
+    if payload.total_findings < len(payload.findings):
+        raise ValueError("total_findings cannot be smaller than embedded findings count")
+    if payload.blocking_count > payload.total_findings:
+        raise ValueError("blocking_count cannot exceed total_findings")
+
+    actual_blocking = 0
+    for finding in payload.findings:
+        if (
+            finding.severity not in VALID_SEVERITIES
+            or finding.category not in VALID_CATEGORIES
+            or finding.side not in VALID_SIDES
+        ):
+            raise ValueError("Invalid finding severity/category/side in comment payload")
+        if isinstance(finding.line, bool) or not isinstance(finding.line, int) or finding.line < 1:
+            raise ValueError("Invalid finding line in comment payload")
+        if (
+            not finding.file.strip()
+            or not finding.title.strip()
+            or not finding.evidence.strip()
+            or not finding.description.strip()
+            or not finding.recommendation.strip()
+        ):
+            raise ValueError("Incomplete finding fields in comment payload")
+        if finding.severity in BLOCKING_SEVERITIES:
+            actual_blocking += 1
+
+    if payload.blocking_count < actual_blocking:
+        raise ValueError("blocking_count is smaller than blocking findings present in payload")
+
+    if not require_final:
+        return
+
+    expected_gate_passed = payload.verdict == VERDICT_PASS
+    if payload.gate_passed is not expected_gate_passed:
+        raise ValueError(
+            f"Contradictory verdict={payload.verdict!r} and gate_passed={payload.gate_passed!r}"
+        )
+
+    if payload.verdict == VERDICT_PASS:
+        if payload.reason_code != "APPROVED":
+            raise ValueError(
+                f"PASS comment payload requires reason_code='APPROVED', got {payload.reason_code!r}"
+            )
+        if payload.reviewed_head_sha != payload.expected_head_sha:
+            raise ValueError(
+                "PASS comment payload reviewed_head_sha must match expected_head_sha"
+            )
+        if payload.reviewed_base_sha != payload.expected_base_sha:
+            raise ValueError(
+                "PASS comment payload reviewed_base_sha must match expected_base_sha"
+            )
+        if payload.blocking_count != 0 or actual_blocking != 0:
+            raise ValueError("PASS comment payload cannot carry blocking findings")
+        if provider not in {p.lower() for p in enforcement_capable_providers}:
+            raise ValueError(
+                f"PASS comment payload requires an enforcement-capable provider, got {provider!r}"
+            )
+        if provider == "anthropic" and not _is_explicit_model_id(payload.model):
+            raise ValueError("PASS comment payload for anthropic requires an explicit pinned model")
+    elif payload.verdict == VERDICT_FAIL and payload.reason_code == "APPROVED":
+        raise ValueError("Contradictory FAIL comment payload with reason_code='APPROVED'")
+
+
 def encode_comment_payload(payload: CommentPayload) -> str:
     """Serialize CommentPayload into a compact, bounded single-line base64 string."""
     deduped, extra_dups = deduplicate_findings(payload.findings)
@@ -196,6 +355,8 @@ def encode_comment_payload(payload: CommentPayload) -> str:
         "pr_number": payload.pr_number,
         "expected_head_sha": payload.expected_head_sha,
         "reviewed_head_sha": payload.reviewed_head_sha,
+        "expected_base_sha": payload.expected_base_sha,
+        "reviewed_base_sha": payload.reviewed_base_sha,
         "verdict": payload.verdict,
         "reason_code": payload.reason_code,
         "enforcement_mode": payload.enforcement_mode,
@@ -226,7 +387,7 @@ def encode_comment_payload(payload: CommentPayload) -> str:
     return encoded
 
 
-def decode_comment_payload(encoded: str) -> CommentPayload:
+def decode_comment_payload(encoded: str, *, require_final: bool = True) -> CommentPayload:
     """Decode and strictly validate a base64-encoded CommentPayload."""
     cleaned = (encoded or "").strip()
     if not cleaned:
@@ -245,9 +406,12 @@ def decode_comment_payload(encoded: str) -> CommentPayload:
         raise ValueError("Decoded comment payload exceeds maximum JSON size")
 
     try:
-        data = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("Comment payload is not valid UTF-8 JSON") from exc
+        data = json.loads(
+            raw_bytes.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"Comment payload is not valid UTF-8 JSON: {exc}") from exc
 
     if not isinstance(data, dict):
         raise ValueError("Comment payload must be a JSON object")
@@ -255,31 +419,12 @@ def decode_comment_payload(encoded: str) -> CommentPayload:
         raise ValueError(f"Unsupported comment payload schema_version: {data.get('schema_version')!r}")
 
     repository = str(data.get("repository") or "").strip()
-    if not REPO_RE.fullmatch(repository):
-        raise ValueError(f"Invalid repository in comment payload: {repository!r}")
-
     pr_number = data.get("pr_number")
-    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
-        raise ValueError(f"Invalid pr_number in comment payload: {pr_number!r}")
-
     verdict = str(data.get("verdict") or "").strip()
-    if verdict not in VALID_VERDICTS:
-        raise ValueError(f"Invalid verdict in comment payload: {verdict!r}")
-
     gate_passed = data.get("gate_passed")
-    if not isinstance(gate_passed, bool):
-        raise ValueError("gate_passed in comment payload must be boolean")
-
     blocking_count = data.get("blocking_count")
     total_findings = data.get("total_findings")
     deduplicated_count = data.get("deduplicated_count", 0)
-    for field_name, val in (
-        ("blocking_count", blocking_count),
-        ("total_findings", total_findings),
-        ("deduplicated_count", deduplicated_count),
-    ):
-        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-            raise ValueError(f"Invalid {field_name} in comment payload: {val!r}")
 
     raw_findings = data.get("findings")
     if not isinstance(raw_findings, list) or len(raw_findings) > MAX_RENDERED_FINDINGS:
@@ -315,12 +460,14 @@ def decode_comment_payload(encoded: str) -> CommentPayload:
             )
         )
 
-    return CommentPayload(
+    payload = CommentPayload(
         schema_version=COMMENT_PAYLOAD_SCHEMA_VERSION,
         repository=repository,
         pr_number=pr_number,
         expected_head_sha=str(data.get("expected_head_sha") or "").strip(),
         reviewed_head_sha=str(data.get("reviewed_head_sha") or "").strip(),
+        expected_base_sha=str(data.get("expected_base_sha") or "").strip(),
+        reviewed_base_sha=str(data.get("reviewed_base_sha") or "").strip(),
         verdict=verdict,
         reason_code=sanitize_inline_code(str(data.get("reason_code") or ""), max_chars=80),
         enforcement_mode=sanitize_inline_code(str(data.get("enforcement_mode") or ""), max_chars=40),
@@ -333,6 +480,8 @@ def decode_comment_payload(encoded: str) -> CommentPayload:
         summary=sanitize_markdown_text(str(data.get("summary") or ""), max_chars=1200, single_line=True),
         findings=tuple(parsed_findings),
     )
+    validate_comment_payload(payload, require_final=require_final)
+    return payload
 
 
 def format_preflight_summary(result: PreflightResult) -> str:
@@ -346,6 +495,7 @@ def format_preflight_summary(result: PreflightResult) -> str:
             f"- **Mode:** `{sanitize_inline_code(result.mode)}`",
             f"- **PR:** `{sanitize_inline_code(result.repository)}#{result.pr_number}`",
             f"- **Head SHA:** `{sanitize_inline_code(result.head_sha or 'n/a')}`",
+            f"- **Base SHA:** `{sanitize_inline_code(result.base_sha or 'n/a')}`",
         ]
     )
 
@@ -383,6 +533,7 @@ def format_review_summary(verdict: ReviewVerdict) -> str:
         f"- **Verdict:** `{verdict.verdict}` (`{sanitize_inline_code(verdict.reason_code)}`)",
         f"- **Exact Head Verified:** `{str(verdict.exact_head_verified).lower()}`",
         f"- **Reviewed Head SHA:** `{sanitize_inline_code(verdict.reviewed_head_sha or 'n/a')}`",
+        f"- **Reviewed Base SHA:** `{sanitize_inline_code(verdict.base_sha if verdict.exact_head_verified else 'n/a')}`",
         f"- **Provider / Model:** `{sanitize_inline_code(verdict.provider or 'n/a')}` / `{sanitize_inline_code(verdict.model or 'n/a')}`",
         (
             f"- **Blocking Findings:** `{verdict.blocking_count}` "
@@ -408,6 +559,8 @@ def format_gate_summary(decision: GateDecision) -> str:
             f"- **Provider / Model:** `{sanitize_inline_code(decision.provider or 'n/a')}` / `{sanitize_inline_code(decision.model or 'n/a')}`",
             f"- **Expected Head SHA:** `{sanitize_inline_code(decision.expected_head_sha or 'n/a')}`",
             f"- **Reviewed Head SHA:** `{sanitize_inline_code(decision.reviewed_head_sha or 'n/a')}`",
+            f"- **Expected Base SHA:** `{sanitize_inline_code(decision.expected_base_sha or 'n/a')}`",
+            f"- **Reviewed Base SHA:** `{sanitize_inline_code(decision.reviewed_base_sha or 'n/a')}`",
             f"- **Detail:** {safe_detail}",
         ]
     )
@@ -429,6 +582,8 @@ def render_pr_comment_markdown(payload: CommentPayload) -> str:
         f"- **Gate Passed:** `{str(payload.gate_passed).lower()}`",
         f"- **Exact Head SHA:** `{sanitize_inline_code(payload.expected_head_sha or 'n/a')}`",
         f"- **Reviewed Head SHA:** `{sanitize_inline_code(payload.reviewed_head_sha or 'n/a')}`",
+        f"- **Exact Base SHA:** `{sanitize_inline_code(payload.expected_base_sha or 'n/a')}`",
+        f"- **Reviewed Base SHA:** `{sanitize_inline_code(payload.reviewed_base_sha or 'n/a')}`",
         f"- **Provider / Model:** `{sanitize_inline_code(payload.provider or 'n/a')}` / `{sanitize_inline_code(payload.model or 'n/a')}`",
         (
             f"- **Blocking Findings:** `{payload.blocking_count}` "

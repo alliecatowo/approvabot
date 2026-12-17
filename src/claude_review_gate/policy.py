@@ -469,6 +469,8 @@ def evaluate_gate(
     configured_model: str = "",
     review_provider: str = "",
     review_model: str = "",
+    expected_base_sha: str = "",
+    reviewed_base_sha: str = "",
     registry: ProviderRegistry | None = None,
 ) -> GateDecision:
     """Compute final fail-closed gate verdict and exit code.
@@ -491,6 +493,8 @@ def evaluate_gate(
             gate_passed=False,
             reviewed_head_sha=reviewed_head_sha,
             expected_head_sha=expected_head_sha,
+            expected_base_sha=expected_base_sha,
+            reviewed_base_sha=reviewed_base_sha,
             provider=rev_provider or cfg_provider,
             model=rev_model,
         )
@@ -521,6 +525,12 @@ def evaluate_gate(
     elif not is_valid_sha(expected_head_sha):
         reason_code = "INVALID_HEAD_SHA"
         reason_detail = f"Expected head SHA is invalid: {expected_head_sha!r}"
+    elif not is_valid_sha(expected_base_sha):
+        reason_code = "INVALID_BASE_SHA"
+        reason_detail = f"Expected base SHA is invalid: {expected_base_sha!r}"
+    elif expected_base_sha == expected_head_sha:
+        reason_code = "EMPTY_DIFF"
+        reason_detail = "Expected base SHA equals expected head SHA"
     elif cfg_provider == "none" or rev_provider == "none":
         reason_code = "PROVIDER_DISABLED"
         reason_detail = "Provider 'none' is disabled and can never greenlight enforcement"
@@ -557,6 +567,12 @@ def evaluate_gate(
             f"Reviewed head SHA {reviewed_head_sha!r} does not match expected "
             f"{expected_head_sha!r} (verified={exact_head_verified})"
         )
+    elif not is_valid_sha(reviewed_base_sha) or reviewed_base_sha != expected_base_sha:
+        reason_code = "BASE_SHA_MISMATCH_VERDICT"
+        reason_detail = (
+            f"Reviewed base SHA {reviewed_base_sha!r} does not match expected "
+            f"{expected_base_sha!r}"
+        )
     elif rev_model != configured_model.strip():
         reason_code = "MODEL_MISMATCH"
         reason_detail = "Review model does not match the configured model"
@@ -586,6 +602,8 @@ def evaluate_gate(
         gate_passed=gate_passed,
         reviewed_head_sha=reviewed_head_sha,
         expected_head_sha=expected_head_sha,
+        expected_base_sha=expected_base_sha,
+        reviewed_base_sha=reviewed_base_sha,
         provider=rev_provider or cfg_provider,
         model=rev_model,
     )

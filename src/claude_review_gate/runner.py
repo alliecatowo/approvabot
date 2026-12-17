@@ -10,8 +10,10 @@ from typing import Any
 from .comment import GitHubCommentClient, publish_deduped_comment
 from .github_api import GitHubAPIError, GitHubReadOnlyClient
 from .models import (
+    BLOCKING_SEVERITIES,
     COMMENT_PAYLOAD_SCHEMA_VERSION,
     VERDICT_FAIL,
+    VERDICT_PASS,
     CommentPayload,
     CommentPublishResult,
     GateConfig,
@@ -43,6 +45,7 @@ from .sanitize import (
     format_preflight_summary,
     format_review_summary,
     sanitize_markdown_text,
+    validate_comment_payload,
 )
 from .verdict import parse_and_validate_verdict
 
@@ -291,6 +294,21 @@ def run_review(
             provider_name=active_provider.name,
         )
 
+    if (
+        active_provider.capabilities.requires_model
+        and provider_resp.model
+        and provider_resp.model.strip() != config.model.strip()
+    ):
+        return _fail_review(
+            reason_code="MODEL_MISMATCH",
+            reason_detail=(
+                f"Provider returned model {provider_resp.model!r}, expected {config.model!r}"
+            ),
+            ctx=live_ctx_before,
+            config=config,
+            provider_name=active_provider.name,
+        )
+
     verdict = parse_and_validate_verdict(
         provider_resp.raw_text,
         expected_head_sha=live_ctx_before.head_sha,
@@ -362,10 +380,18 @@ def build_review_comment_payload_b64(
     verdict: ReviewVerdict,
     *,
     expected_head_sha: str,
+    expected_base_sha: str = "",
     enforcement_mode: str,
 ) -> str:
     """Encode a sanitized, bounded comment payload from a ReviewVerdict."""
-    if not is_valid_sha(expected_head_sha) or verdict.pr_number <= 0 or not verdict.repository:
+    resolved_base_sha = expected_base_sha.strip() or verdict.base_sha.strip()
+    if (
+        not is_valid_sha(expected_head_sha)
+        or not is_valid_sha(resolved_base_sha)
+        or expected_head_sha == resolved_base_sha
+        or verdict.pr_number <= 0
+        or not verdict.repository
+    ):
         return ""
     payload = CommentPayload(
         schema_version=COMMENT_PAYLOAD_SCHEMA_VERSION,
@@ -373,6 +399,8 @@ def build_review_comment_payload_b64(
         pr_number=verdict.pr_number,
         expected_head_sha=expected_head_sha,
         reviewed_head_sha=verdict.reviewed_head_sha,
+        expected_base_sha=resolved_base_sha,
+        reviewed_base_sha=verdict.base_sha if verdict.exact_head_verified else "",
         verdict=verdict.verdict,
         reason_code=verdict.reason_code,
         enforcement_mode=enforcement_mode,
@@ -397,7 +425,12 @@ def finalize_gate_comment_payload_b64(
     review_comment_payload_b64: str = "",
 ) -> str:
     """Produce final gate-bound sanitized comment payload (empty for ineligible/untrusted PRs)."""
-    if not preflight_eligible or not is_valid_sha(decision.expected_head_sha):
+    if (
+        not preflight_eligible
+        or not is_valid_sha(decision.expected_head_sha)
+        or not is_valid_sha(decision.expected_base_sha)
+        or decision.expected_head_sha == decision.expected_base_sha
+    ):
         return ""
     if not repository.strip() or pr_number <= 0:
         return ""
@@ -410,12 +443,26 @@ def finalize_gate_comment_payload_b64(
 
     if review_comment_payload_b64.strip():
         try:
-            rev_payload = decode_comment_payload(review_comment_payload_b64)
-            if (
+            rev_payload = decode_comment_payload(review_comment_payload_b64, require_final=False)
+            same_target = (
                 rev_payload.repository.lower() == repository.strip().lower()
                 and rev_payload.pr_number == pr_number
                 and rev_payload.expected_head_sha == decision.expected_head_sha
-            ):
+                and rev_payload.expected_base_sha == decision.expected_base_sha
+            )
+            rev_has_blocking = rev_payload.blocking_count > 0 or any(
+                f.severity in BLOCKING_SEVERITIES for f in rev_payload.findings
+            )
+            pass_consistent = (
+                not decision.gate_passed
+                or (
+                    rev_payload.verdict == VERDICT_PASS
+                    and not rev_has_blocking
+                    and rev_payload.reviewed_head_sha == decision.expected_head_sha
+                    and rev_payload.reviewed_base_sha == decision.expected_base_sha
+                )
+            )
+            if same_target and pass_consistent:
                 findings = rev_payload.findings
                 blocking_count = rev_payload.blocking_count
                 total_findings = rev_payload.total_findings
@@ -434,6 +481,8 @@ def finalize_gate_comment_payload_b64(
         pr_number=pr_number,
         expected_head_sha=decision.expected_head_sha,
         reviewed_head_sha=decision.reviewed_head_sha,
+        expected_base_sha=decision.expected_base_sha,
+        reviewed_base_sha=decision.reviewed_base_sha,
         verdict=decision.verdict,
         reason_code=decision.reason_code,
         enforcement_mode=decision.enforcement_mode,
@@ -446,6 +495,10 @@ def finalize_gate_comment_payload_b64(
         summary=summary,
         findings=findings,
     )
+    try:
+        validate_comment_payload(final_payload, require_final=True)
+    except ValueError:
+        return ""
     return encode_comment_payload(final_payload)
 
 
@@ -466,6 +519,8 @@ def run_gate(
     configured_model: str = "",
     review_provider: str = "",
     review_model: str = "",
+    expected_base_sha: str = "",
+    reviewed_base_sha: str = "",
     registry: ProviderRegistry | None = None,
 ) -> GateDecision:
     """Delegate gate decision to policy.evaluate_gate."""
@@ -485,6 +540,8 @@ def run_gate(
         configured_model=configured_model,
         review_provider=review_provider,
         review_model=review_model,
+        expected_base_sha=expected_base_sha,
+        reviewed_base_sha=reviewed_base_sha,
         registry=registry,
     )
 

@@ -194,6 +194,7 @@ class TestPreflightPolicy(unittest.TestCase):
 
 class TestGateDecision(unittest.TestCase):
     HEAD = "a" * 40
+    BASE = "b" * 40
     OTHER = "f" * 40
 
     def test_enforce_exact_head_pass_requires_enforcement_capable_provider_and_model(self) -> None:
@@ -205,10 +206,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="PASS",
             review_reason_code="APPROVED",
             reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
             exact_head_verified=True,
             blocking_count=0,
             review_provider="anthropic",
@@ -217,6 +220,8 @@ class TestGateDecision(unittest.TestCase):
         self.assertEqual(dec.verdict, "PASS")
         self.assertTrue(dec.gate_passed)
         self.assertEqual(dec.exit_code, 0)
+        self.assertEqual(dec.expected_base_sha, self.BASE)
+        self.assertEqual(dec.reviewed_base_sha, self.BASE)
 
     def test_mock_and_disabled_can_never_greenlight_enforcement_or_gate_passed(self) -> None:
         for mode, expected_exit in (("enforce", 1), ("report-only", 0)):
@@ -269,10 +274,12 @@ class TestGateDecision(unittest.TestCase):
                 preflight_eligible=True,
                 preflight_reason_code="ELIGIBLE",
                 expected_head_sha=self.HEAD,
+                expected_base_sha=self.BASE,
                 review_result="success",
                 review_verdict="PASS",
                 review_reason_code="APPROVED",
                 reviewed_head_sha=self.HEAD,
+                reviewed_base_sha=self.BASE,
                 exact_head_verified=True,
                 blocking_count=0,
                 review_provider="none",
@@ -292,10 +299,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="PASS",
             review_reason_code="APPROVED",
             reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
             exact_head_verified=True,
             blocking_count=0,
             review_provider="anthropic",
@@ -329,10 +338,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="PASS",
             review_reason_code="APPROVED",
             reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
             exact_head_verified=True,
             blocking_count=0,
             review_provider="shadow-custom",
@@ -351,10 +362,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="FAIL",
             review_reason_code="PROVIDER_DISABLED",
             reviewed_head_sha="",
+            reviewed_base_sha="",
             exact_head_verified=False,
             blocking_count=0,
             review_provider="none",
@@ -373,10 +386,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="FAIL",
             review_reason_code="CHANGES_REQUESTED",
             reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
             exact_head_verified=True,
             blocking_count=0,
             review_provider="anthropic",
@@ -417,10 +432,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="PASS",
             review_reason_code="APPROVED",
             reviewed_head_sha=self.OTHER,
+            reviewed_base_sha=self.BASE,
             exact_head_verified=True,
             blocking_count=0,
             review_provider="anthropic",
@@ -430,6 +447,52 @@ class TestGateDecision(unittest.TestCase):
         self.assertEqual(mismatch.reason_code, "HEAD_SHA_MISMATCH_VERDICT")
         self.assertEqual(mismatch.exit_code, 1)
 
+        base_mismatch = evaluate_gate(
+            mode="enforce",
+            configured_provider="anthropic",
+            configured_model=VALID_MODEL,
+            preflight_result="success",
+            preflight_eligible=True,
+            preflight_reason_code="ELIGIBLE",
+            expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
+            review_result="success",
+            review_verdict="PASS",
+            review_reason_code="APPROVED",
+            reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.OTHER,
+            exact_head_verified=True,
+            blocking_count=0,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
+        )
+        self.assertEqual(base_mismatch.verdict, "FAIL")
+        self.assertEqual(base_mismatch.reason_code, "BASE_SHA_MISMATCH_VERDICT")
+        self.assertEqual(base_mismatch.exit_code, 1)
+
+        missing_base = evaluate_gate(
+            mode="enforce",
+            configured_provider="anthropic",
+            configured_model=VALID_MODEL,
+            preflight_result="success",
+            preflight_eligible=True,
+            preflight_reason_code="ELIGIBLE",
+            expected_head_sha=self.HEAD,
+            expected_base_sha="",
+            review_result="success",
+            review_verdict="PASS",
+            review_reason_code="APPROVED",
+            reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
+            exact_head_verified=True,
+            blocking_count=0,
+            review_provider="anthropic",
+            review_model=VALID_MODEL,
+        )
+        self.assertEqual(missing_base.verdict, "FAIL")
+        self.assertEqual(missing_base.reason_code, "INVALID_BASE_SHA")
+        self.assertEqual(missing_base.exit_code, 1)
+
         skipped = evaluate_gate(
             mode="enforce",
             configured_provider="anthropic",
@@ -438,10 +501,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="skipped",
             review_verdict="",
             review_reason_code="",
             reviewed_head_sha="",
+            reviewed_base_sha="",
             exact_head_verified=False,
             blocking_count=0,
             review_provider="",
@@ -459,10 +524,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="PASS",
             review_reason_code="APPROVED",
             reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
             exact_head_verified=True,
             blocking_count=1,
             review_provider="anthropic",
@@ -480,10 +547,12 @@ class TestGateDecision(unittest.TestCase):
             preflight_eligible=True,
             preflight_reason_code="ELIGIBLE",
             expected_head_sha=self.HEAD,
+            expected_base_sha=self.BASE,
             review_result="success",
             review_verdict="PASS",
             review_reason_code="APPROVED",
             reviewed_head_sha=self.HEAD,
+            reviewed_base_sha=self.BASE,
             exact_head_verified=True,
             blocking_count=-1,
             review_provider="anthropic",

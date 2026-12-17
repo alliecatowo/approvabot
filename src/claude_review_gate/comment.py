@@ -16,7 +16,13 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
-from .models import REPO_RE, CommentPublishResult, GateConfig
+from .models import (
+    DEFAULT_COMMENT_PUBLISHER_APP_SLUG,
+    DEFAULT_COMMENT_PUBLISHER_LOGIN,
+    REPO_RE,
+    CommentPublishResult,
+    GateConfig,
+)
 from .policy import (
     context_from_github_event,
     context_from_live_pr,
@@ -26,6 +32,7 @@ from .policy import (
 from .sanitize import (
     build_comment_marker,
     decode_comment_payload,
+    is_valid_comment_marker_leading,
     render_pr_comment_markdown,
 )
 
@@ -192,17 +199,32 @@ class GitHubCommentClient:
         return int(parsed["id"])
 
 
-def _is_trusted_bot_comment(comment: dict[str, Any], marker: str) -> bool:
-    """Return True only when comment contains our exact marker and is bot-authored."""
-    body = comment.get("body")
-    if not isinstance(body, str) or marker not in body:
+def _is_owned_publisher_comment(
+    comment: dict[str, Any],
+    marker: str,
+    *,
+    publisher_login: str = DEFAULT_COMMENT_PUBLISHER_LOGIN,
+    publisher_app_slug: str = DEFAULT_COMMENT_PUBLISHER_APP_SLUG,
+) -> bool:
+    """Return True only for an exact standalone leading marker authored by the intended publisher."""
+    if not is_valid_comment_marker_leading(comment.get("body"), marker):
         return False
+
     user = comment.get("user")
     if not isinstance(user, dict):
         return False
     login = str(user.get("login") or "").strip().lower()
     user_type = str(user.get("type") or "").strip().lower()
-    return login == "github-actions[bot]" or user_type == "bot"
+    if login != publisher_login.strip().lower() or user_type != "bot":
+        return False
+
+    app = comment.get("performed_via_github_app")
+    if isinstance(app, dict):
+        slug = str(app.get("slug") or "").strip().lower()
+        if slug and slug != publisher_app_slug.strip().lower():
+            return False
+
+    return True
 
 
 def publish_deduped_comment(
@@ -253,24 +275,26 @@ def publish_deduped_comment(
         )
 
     try:
-        payload = decode_comment_payload(comment_payload_b64)
+        payload = decode_comment_payload(comment_payload_b64, require_final=True)
     except ValueError as exc:
         return CommentPublishResult(
             action="skipped",
             reason_code="INVALID_COMMENT_PAYLOAD",
-            reason_detail=f"Refusing to publish malformed comment payload: {exc}",
+            reason_detail=f"Refusing to publish malformed or inconsistent comment payload: {exc}",
         )
 
     if (
         payload.repository.lower() != event_ctx.repository.lower()
         or payload.pr_number != event_ctx.pr_number
         or not is_valid_sha(payload.expected_head_sha)
+        or not is_valid_sha(payload.expected_base_sha)
         or payload.expected_head_sha != event_ctx.head_sha
+        or payload.expected_base_sha != event_ctx.base_sha
     ):
         return CommentPublishResult(
             action="skipped",
             reason_code="COMMENT_CONTEXT_MISMATCH",
-            reason_detail="Comment payload repo/PR/head_sha does not match triggering PR event",
+            reason_detail="Comment payload repo/PR/head_sha/base_sha does not match triggering PR event",
         )
 
     # Verify live PR state before any write so stale or closed/untrusted PRs are never modified.
@@ -302,6 +326,16 @@ def publish_deduped_comment(
             ),
         )
 
+    if live_ctx.base_sha != payload.expected_base_sha:
+        return CommentPublishResult(
+            action="skipped",
+            reason_code="STALE_BASE_SKIPPED",
+            reason_detail=(
+                f"Live PR base SHA ({live_ctx.base_sha}) superseded payload base SHA "
+                f"({payload.expected_base_sha}); skipping stale comment update"
+            ),
+        )
+
     marker = build_comment_marker(payload.repository, payload.pr_number)
     rendered_body = render_pr_comment_markdown(payload)
 
@@ -320,7 +354,7 @@ def publish_deduped_comment(
 
     matching_comment: dict[str, Any] | None = None
     for item in existing_comments:
-        if _is_trusted_bot_comment(item, marker):
+        if _is_owned_publisher_comment(item, marker):
             matching_comment = item
             break
 
@@ -333,8 +367,8 @@ def publish_deduped_comment(
                 reason_detail="Existing marker comment had invalid numeric id",
                 marker=marker,
             )
-        existing_body = str(matching_comment.get("body") or "")
-        if existing_body.strip() == rendered_body.strip():
+        existing_body = str(matching_comment.get("body") or "").replace("\r\n", "\n")
+        if existing_body.strip() == rendered_body.replace("\r\n", "\n").strip():
             return CommentPublishResult(
                 action="unchanged",
                 reason_code="COMMENT_UNCHANGED",

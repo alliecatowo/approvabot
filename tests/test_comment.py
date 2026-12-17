@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import unittest
 import urllib.request
@@ -13,11 +14,17 @@ from claude_review_gate.comment import (
     publish_deduped_comment,
 )
 from claude_review_gate.models import CommentPayload, Finding, GateConfig
-from claude_review_gate.sanitize import build_comment_marker, encode_comment_payload
+from claude_review_gate.sanitize import (
+    build_comment_marker,
+    encode_comment_payload,
+    is_valid_comment_marker_leading,
+)
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 HEAD = "a" * 40
+BASE = "b" * 40
 NEW_HEAD = "e" * 40
+NEW_BASE = "9" * 40
 
 
 def _load_fixture(name: str) -> dict:
@@ -44,7 +51,12 @@ class _FakeCommentOpener:
             cid = self.next_id
             self.next_id += 1
             self.existing_comments.append(
-                {"id": cid, "body": payload["body"], "user": {"login": "github-actions[bot]", "type": "Bot"}}
+                {
+                    "id": cid,
+                    "body": payload["body"],
+                    "user": {"login": "github-actions[bot]", "type": "Bot"},
+                    "performed_via_github_app": {"slug": "github-actions"},
+                }
             )
             return 201, json.dumps({"id": cid}).encode("utf-8")
         if method == "PATCH" and "/issues/comments/" in req.full_url:
@@ -56,19 +68,37 @@ class _FakeCommentOpener:
         raise AssertionError(f"Unexpected request: {method} {req.full_url}")
 
 
-def _sample_payload_b64(*, head_sha: str = HEAD, verdict: str = "PASS", summary: str = "All clear.") -> str:
+def _sample_payload_b64(
+    *,
+    head_sha: str = HEAD,
+    base_sha: str = BASE,
+    reviewed_head_sha: str | None = None,
+    reviewed_base_sha: str | None = None,
+    verdict: str = "PASS",
+    reason_code: str | None = None,
+    gate_passed: bool | None = None,
+    provider: str = "anthropic",
+    model: str = "claude-sonnet-4-5-20250929",
+    summary: str = "All clear.",
+) -> str:
     payload = CommentPayload(
         schema_version="1.0",
         repository="acme/widget",
         pr_number=42,
         expected_head_sha=head_sha,
-        reviewed_head_sha=head_sha,
+        reviewed_head_sha=head_sha if reviewed_head_sha is None else reviewed_head_sha,
+        expected_base_sha=base_sha,
+        reviewed_base_sha=base_sha if reviewed_base_sha is None else reviewed_base_sha,
         verdict=verdict,
-        reason_code="APPROVED" if verdict == "PASS" else "BLOCKING_FINDINGS",
+        reason_code=(
+            reason_code
+            if reason_code is not None
+            else ("APPROVED" if verdict == "PASS" else "BLOCKING_FINDINGS")
+        ),
         enforcement_mode="enforce",
-        gate_passed=(verdict == "PASS"),
-        provider="anthropic",
-        model="claude-sonnet-4-5-20250929",
+        gate_passed=(verdict == "PASS") if gate_passed is None else gate_passed,
+        provider=provider,
+        model=model,
         blocking_count=0 if verdict == "PASS" else 1,
         total_findings=0 if verdict == "PASS" else 1,
         deduplicated_count=0,
@@ -90,6 +120,11 @@ def _sample_payload_b64(*, head_sha: str = HEAD, verdict: str = "PASS", summary:
         ),
     )
     return encode_comment_payload(payload)
+
+
+def _encode_raw_json(data: dict) -> str:
+    raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    return base64.b64encode(raw).decode("ascii")
 
 
 class TestCommentPublisher(unittest.TestCase):
@@ -144,31 +179,118 @@ class TestCommentPublisher(unittest.TestCase):
         self.assertEqual(res_prt.reason_code, "UNTRUSTED_EVENT")
         self.assertEqual(len(opener.requests), 0)
 
-    def test_stale_live_head_skips_write(self) -> None:
-        drifted_pr = json.loads(json.dumps(self.event["pull_request"]))
-        drifted_pr["head"]["sha"] = NEW_HEAD
-        opener = _FakeCommentOpener(drifted_pr)
-        client = GitHubCommentClient("ghs_dummy", opener=opener)
-
-        res = publish_deduped_comment(
+    def test_stale_live_head_and_same_head_with_changed_base_skip_writes(self) -> None:
+        # 1. Head changed on live PR -> STALE_HEAD_SKIPPED
+        drifted_head_pr = json.loads(json.dumps(self.event["pull_request"]))
+        drifted_head_pr["head"]["sha"] = NEW_HEAD
+        opener_head = _FakeCommentOpener(drifted_head_pr)
+        res_head = publish_deduped_comment(
             publish_enabled=True,
-            comment_payload_b64=_sample_payload_b64(head_sha=HEAD),
+            comment_payload_b64=_sample_payload_b64(head_sha=HEAD, base_sha=BASE),
             event_name="pull_request",
             repository="acme/widget",
             event_payload=self.event,
             trust_config=self.trust_cfg,
-            comment_client=client,
+            comment_client=GitHubCommentClient("ghs_dummy", opener=opener_head),
         )
-        self.assertEqual(res.action, "skipped")
-        self.assertEqual(res.reason_code, "STALE_HEAD_SKIPPED")
-        self.assertEqual(len(opener.requests), 1)  # Only GET /pulls/42
+        self.assertEqual(res_head.action, "skipped")
+        self.assertEqual(res_head.reason_code, "STALE_HEAD_SKIPPED")
+        self.assertEqual(len(opener_head.requests), 1)  # Only GET /pulls/42
+
+        # 2. Same head, changed base on live PR -> STALE_BASE_SKIPPED
+        drifted_base_pr = json.loads(json.dumps(self.event["pull_request"]))
+        drifted_base_pr["base"]["sha"] = NEW_BASE
+        opener_base = _FakeCommentOpener(drifted_base_pr)
+        res_base = publish_deduped_comment(
+            publish_enabled=True,
+            comment_payload_b64=_sample_payload_b64(head_sha=HEAD, base_sha=BASE),
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.event,
+            trust_config=self.trust_cfg,
+            comment_client=GitHubCommentClient("ghs_dummy", opener=opener_base),
+        )
+        self.assertEqual(res_base.action, "skipped")
+        self.assertEqual(res_base.reason_code, "STALE_BASE_SKIPPED")
+        self.assertEqual(len(opener_base.requests), 1)  # Only GET /pulls/42
+
+        # 3. Payload base_sha mismatches triggering PR event -> COMMENT_CONTEXT_MISMATCH
+        opener_ctx = _FakeCommentOpener(self.event["pull_request"])
+        res_ctx = publish_deduped_comment(
+            publish_enabled=True,
+            comment_payload_b64=_sample_payload_b64(head_sha=HEAD, base_sha=NEW_BASE),
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.event,
+            trust_config=self.trust_cfg,
+            comment_client=GitHubCommentClient("ghs_dummy", opener=opener_ctx),
+        )
+        self.assertEqual(res_ctx.action, "skipped")
+        self.assertEqual(res_ctx.reason_code, "COMMENT_CONTEXT_MISMATCH")
+        self.assertEqual(len(opener_ctx.requests), 0)
+
+    def test_rejects_contradictory_and_incomplete_payloads_before_api_calls(self) -> None:
+        base_valid = {
+            "schema_version": "1.0",
+            "repository": "acme/widget",
+            "pr_number": 42,
+            "expected_head_sha": HEAD,
+            "reviewed_head_sha": HEAD,
+            "expected_base_sha": BASE,
+            "reviewed_base_sha": BASE,
+            "verdict": "PASS",
+            "reason_code": "APPROVED",
+            "enforcement_mode": "enforce",
+            "gate_passed": True,
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5-20250929",
+            "blocking_count": 0,
+            "total_findings": 0,
+            "deduplicated_count": 0,
+            "summary": "Looks safe.",
+            "findings": [],
+        }
+        inconsistent_cases = [
+            ("pass_missing_reviewed_head", {**base_valid, "reviewed_head_sha": ""}),
+            ("pass_mismatched_reviewed_head", {**base_valid, "reviewed_head_sha": NEW_HEAD}),
+            ("pass_missing_reviewed_base", {**base_valid, "reviewed_base_sha": ""}),
+            ("pass_mismatched_reviewed_base", {**base_valid, "reviewed_base_sha": NEW_BASE}),
+            ("missing_expected_base", {k: v for k, v in base_valid.items() if k != "expected_base_sha"}),
+            ("pass_with_gate_passed_false", {**base_valid, "gate_passed": False}),
+            ("fail_with_gate_passed_true", {**base_valid, "verdict": "FAIL", "reason_code": "CHANGES_REQUESTED", "gate_passed": True}),
+            ("pass_with_non_approved_reason", {**base_valid, "reason_code": "PROVIDER_DISABLED"}),
+            ("fail_with_approved_reason", {**base_valid, "verdict": "FAIL", "gate_passed": False, "reason_code": "APPROVED"}),
+            ("pass_with_blocking_count", {**base_valid, "blocking_count": 1, "total_findings": 1}),
+            ("pass_with_mock_provider", {**base_valid, "provider": "mock"}),
+            ("pass_with_none_provider", {**base_valid, "provider": "none"}),
+            ("pass_with_missing_model", {**base_valid, "model": ""}),
+            ("pass_with_alias_model", {**base_valid, "model": "claude-sonnet-latest"}),
+            ("empty_summary", {**base_valid, "summary": ""}),
+            ("invalid_mode", {**base_valid, "enforcement_mode": "shadow"}),
+            ("blocking_exceeds_total", {**base_valid, "verdict": "FAIL", "reason_code": "BLOCKING_FINDINGS", "gate_passed": False, "blocking_count": 2, "total_findings": 1}),
+        ]
+        for label, bad_data in inconsistent_cases:
+            with self.subTest(case=label):
+                opener = _FakeCommentOpener(self.event["pull_request"])
+                res = publish_deduped_comment(
+                    publish_enabled=True,
+                    comment_payload_b64=_encode_raw_json(bad_data),
+                    event_name="pull_request",
+                    repository="acme/widget",
+                    event_payload=self.event,
+                    trust_config=self.trust_cfg,
+                    comment_client=GitHubCommentClient("ghs_dummy", opener=opener),
+                )
+                self.assertEqual(res.action, "skipped")
+                self.assertEqual(res.reason_code, "INVALID_COMMENT_PAYLOAD")
+                self.assertEqual(len(opener.requests), 0)
 
     def test_create_unchanged_and_update_on_head_change_deduped(self) -> None:
         opener = _FakeCommentOpener(self.event["pull_request"])
         client = GitHubCommentClient("ghs_dummy", opener=opener)
 
         # 1. First run creates one comment.
-        payload_v1 = _sample_payload_b64(head_sha=HEAD, verdict="FAIL", summary="Issue on first head.")
+        payload_v1 = _sample_payload_b64(head_sha=HEAD, base_sha=BASE, verdict="FAIL", summary="Issue on first head.")
         res1 = publish_deduped_comment(
             publish_enabled=True,
             comment_payload_b64=payload_v1,
@@ -181,9 +303,12 @@ class TestCommentPublisher(unittest.TestCase):
         self.assertEqual(res1.action, "created")
         self.assertEqual(res1.comment_id, 700)
         self.assertEqual(len(opener.existing_comments), 1)
-        self.assertIn(build_comment_marker("acme/widget", 42), opener.existing_comments[0]["body"])
+        marker = build_comment_marker("acme/widget", 42)
+        self.assertTrue(is_valid_comment_marker_leading(opener.existing_comments[0]["body"], marker))
+        self.assertIn(BASE, opener.existing_comments[0]["body"])
 
-        # 2. Identical rerun is a strict no-op (zero POST/PATCH).
+        # 2. Identical rerun is a strict no-op (zero POST/PATCH), even with CRLF line endings.
+        opener.existing_comments[0]["body"] = opener.existing_comments[0]["body"].replace("\n", "\r\n")
         req_count_before = len(opener.requests)
         res2 = publish_deduped_comment(
             publish_enabled=True,
@@ -204,7 +329,7 @@ class TestCommentPublisher(unittest.TestCase):
         event_v2["action"] = "synchronize"
         event_v2["pull_request"]["head"]["sha"] = NEW_HEAD
         opener.live_pr = event_v2["pull_request"]
-        payload_v2 = _sample_payload_b64(head_sha=NEW_HEAD, verdict="PASS", summary="Fixed on new head.")
+        payload_v2 = _sample_payload_b64(head_sha=NEW_HEAD, base_sha=BASE, verdict="PASS", summary="Fixed on new head.")
         res3 = publish_deduped_comment(
             publish_enabled=True,
             comment_payload_b64=payload_v2,
@@ -220,17 +345,64 @@ class TestCommentPublisher(unittest.TestCase):
         self.assertIn(NEW_HEAD, opener.existing_comments[0]["body"])
         self.assertIn("PASS", opener.existing_comments[0]["body"])
 
-    def test_ignores_spoofed_marker_from_non_bot_user(self) -> None:
+    def test_ignores_unrelated_bots_quoted_markers_and_non_leading_markers(self) -> None:
         marker = build_comment_marker("acme/widget", 42)
-        spoofed = {
-            "id": 99,
-            "body": f"{marker}\nFake PASS by attacker",
-            "user": {"login": "some-human", "type": "User"},
-        }
-        opener = _FakeCommentOpener(self.event["pull_request"], existing_comments=[spoofed])
+        untargeted_comments = [
+            # Human user spoofing exact leading marker
+            {
+                "id": 99,
+                "body": f"{marker}\nFake PASS by human",
+                "user": {"login": "some-human", "type": "User"},
+            },
+            # Unrelated bot account with exact leading marker
+            {
+                "id": 100,
+                "body": f"{marker}\nOther bot summary",
+                "user": {"login": "coderabbitai[bot]", "type": "Bot"},
+                "performed_via_github_app": {"slug": "coderabbitai"},
+            },
+            # Unrelated bot account quoting marker
+            {
+                "id": 101,
+                "body": f"Quoting previous review:\n> {marker}\nDetails",
+                "user": {"login": "dependabot[bot]", "type": "Bot"},
+            },
+            # github-actions[bot] quoting marker in blockquote
+            {
+                "id": 102,
+                "body": f"> {marker}\nQuoted by another workflow",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            },
+            # github-actions[bot] embedding marker mid-body
+            {
+                "id": 103,
+                "body": f"### Other Workflow Summary\n{marker}\nNested marker",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            },
+            # github-actions[bot] with leading space or trailing text on marker line
+            {
+                "id": 104,
+                "body": f" {marker}\nLeading space",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            },
+            {
+                "id": 105,
+                "body": f"{marker} extra\nTrailing text on marker line",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            },
+            # github-actions[bot] login with wrong GitHub App slug
+            {
+                "id": 106,
+                "body": f"{marker}\nWrong app slug",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "performed_via_github_app": {"slug": "some-other-app"},
+            },
+        ]
+        opener = _FakeCommentOpener(self.event["pull_request"], existing_comments=untargeted_comments)
         client = GitHubCommentClient("ghs_dummy", opener=opener)
 
-        res = publish_deduped_comment(
+        # None of comments 99..106 may be patched; must create a brand-new owned comment #700.
+        res_create = publish_deduped_comment(
             publish_enabled=True,
             comment_payload_b64=_sample_payload_b64(),
             event_name="pull_request",
@@ -239,9 +411,30 @@ class TestCommentPublisher(unittest.TestCase):
             trust_config=self.trust_cfg,
             comment_client=client,
         )
-        # Must create a bot-owned comment instead of attempting PATCH on a user comment.
-        self.assertEqual(res.action, "created")
-        self.assertEqual(res.comment_id, 700)
+        self.assertEqual(res_create.action, "created")
+        self.assertEqual(res_create.comment_id, 700)
+        self.assertFalse(any(m == "PATCH" for m, _, _ in opener.requests))
+
+        # Subsequent update on new head must PATCH ONLY #700, leaving 99..106 untouched.
+        event_v2 = json.loads(json.dumps(self.event))
+        event_v2["action"] = "synchronize"
+        event_v2["pull_request"]["head"]["sha"] = NEW_HEAD
+        opener.live_pr = event_v2["pull_request"]
+        res_update = publish_deduped_comment(
+            publish_enabled=True,
+            comment_payload_b64=_sample_payload_b64(head_sha=NEW_HEAD, base_sha=BASE),
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=event_v2,
+            trust_config=self.trust_cfg,
+            comment_client=client,
+        )
+        self.assertEqual(res_update.action, "updated")
+        self.assertEqual(res_update.comment_id, 700)
+        for untargeted_id in range(99, 107):
+            orig = next(c for c in untargeted_comments if c["id"] == untargeted_id)["body"]
+            curr = next(c for c in opener.existing_comments if c["id"] == untargeted_id)["body"]
+            self.assertEqual(curr, orig, f"Comment #{untargeted_id} should never have been modified")
 
     def test_comment_client_physically_blocks_approve_merge_and_graphql(self) -> None:
         client = GitHubCommentClient("ghs_dummy", opener=lambda r, t: (200, b"{}"))

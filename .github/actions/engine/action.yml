@@ -46,6 +46,12 @@ outputs:
   expected_head_sha:
     description: "40-character expected head SHA from preflight"
     value: ${{ steps.exec.outputs.expected_head_sha }}
+  reviewed_base_sha:
+    description: "40-character base SHA verified by review"
+    value: ${{ steps.exec.outputs.reviewed_base_sha }}
+  expected_base_sha:
+    description: "40-character expected base SHA from preflight"
+    value: ${{ steps.exec.outputs.expected_base_sha }}
   exact_head_verified:
     description: "Whether exact head SHA verification passed ('true' or 'false')"
     value: ${{ steps.exec.outputs.exact_head_verified }}
