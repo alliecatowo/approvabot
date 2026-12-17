@@ -386,6 +386,8 @@ class LocalBaseCheckoutFetcher:
         raw_root = os.fspath(root_dir)
         if not isinstance(raw_root, str) or not raw_root:
             raise ValueError("root_dir must be a non-empty filesystem path")
+        if "\x00" in raw_root:
+            raise ValueError("root_dir must not contain NUL bytes")
         # Strip trailing slash (except filesystem root) so O_NOFOLLOW catches symlinked roots.
         stripped = raw_root.rstrip("/") or "/"
         self._root_str = stripped
@@ -402,6 +404,24 @@ class LocalBaseCheckoutFetcher:
             allow_trailing_slash=False,
             field_name="relative_path",
         )
+        if not is_valid_sha(self._checkout_sha):
+            raise BasePolicyError(
+                REASON_BASE_SHA_MISMATCH,
+                f"Trusted base checkout SHA is invalid: {self._checkout_sha!r}",
+            )
+        if not is_valid_sha(base_sha):
+            raise BasePolicyError(
+                REASON_INVALID_BASE_SHA,
+                f"Requested base_sha is invalid: {base_sha!r}",
+            )
+        if self._checkout_sha != base_sha:
+            raise BasePolicyError(
+                REASON_BASE_SHA_MISMATCH,
+                (
+                    f"Trusted base checkout SHA {self._checkout_sha!r} does not match "
+                    f"requested base_sha {base_sha!r}"
+                ),
+            )
         dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         leaf_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
@@ -474,8 +494,9 @@ class LocalBaseCheckoutFetcher:
                         f"Failed to traverse trusted base directory component {seg!r}",
                     ) from exc
 
-                os.close(parent_fd)
+                old_fd = parent_fd
                 parent_fd = next_fd
+                os.close(old_fd)
                 if not stat.S_ISDIR(os.fstat(parent_fd).st_mode):
                     raise BasePolicyError(
                         REASON_UNSAFE_FILE,
@@ -655,6 +676,11 @@ def parse_base_config_json(raw_bytes: bytes) -> tuple[BaseRepoConfig, str]:
         raise BasePolicyError(
             REASON_UNSAFE_FILE,
             f"{CANONICAL_BASE_CONFIG_PATH} contains NUL bytes",
+        )
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise BasePolicyError(
+            REASON_SCHEMA_ERROR,
+            f"{CANONICAL_BASE_CONFIG_PATH} must be UTF-8 without BOM",
         )
 
     sha256_hex = hashlib.sha256(raw).hexdigest()
@@ -998,6 +1024,12 @@ def load_and_sanitize_reviewers_md(
             REASON_UNSAFE_FILE,
             f"{CANONICAL_REVIEWERS_MD_PATH} is not valid UTF-8",
         ) from exc
+
+    if raw.startswith(b"\xef\xbb\xbf") or "\ufeff" in decoded:
+        raise BasePolicyError(
+            REASON_UNSAFE_FILE,
+            f"{CANONICAL_REVIEWERS_MD_PATH} must not contain a UTF-8 BOM or U+FEFF character",
+        )
 
     if _DISALLOWED_MARKDOWN_CONTROL_RE.search(decoded):
         raise BasePolicyError(

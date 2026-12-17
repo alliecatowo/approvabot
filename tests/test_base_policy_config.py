@@ -1267,5 +1267,350 @@ class TestPromptInjectionAndContentHygiene(unittest.TestCase):
         )
 
 
+class TestLocalCheckoutDiskEndToEnd(unittest.TestCase):
+    """End-to-end benign local-file regression tests using LocalBaseCheckoutFetcher."""
+
+    def test_disk_normal_valid_config_and_reviewers_md(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / ".github").mkdir()
+            (root / "docs").mkdir()
+            raw_cfg = _json_bytes(
+                {
+                    "schema_version": "1.0",
+                    "guidance": {
+                        "use_reviewers_md": True,
+                        "max_reviewers_md_bytes": 4096,
+                        "docs_pointers": ["docs/security.md"],
+                        "include_agents_files": False,
+                        "exclude_guidance_paths": ["AGENTS.md"],
+                    },
+                    "review": {
+                        "preferred_model": PINNED_MODEL_A,
+                        "depth": "focused",
+                        "max_turns": 1,
+                        "strictness": "strict",
+                        "blocking_severities": ["critical", "high", "medium"],
+                        "max_diff_bytes": 45_000,
+                        "max_files": 18,
+                    },
+                    "acceptance": {
+                        "required_criteria": ["Check input validation at API boundaries."],
+                    },
+                    "command_policy": {"mode": "disabled"},
+                }
+            )
+            raw_md = b"# Local Base Guidance\nVerify fail-closed defaults on all inputs.\n"
+            (root / ".github" / "approvabot.json").write_bytes(raw_cfg)
+            (root / "REVIEWERS.md").write_bytes(raw_md)
+            (root / "docs" / "security.md").write_text("Security guide\n", encoding="utf-8")
+
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            caller = CallerPolicy(
+                provider="anthropic",
+                required_criteria=("Caller baseline invariant.",),
+            )
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                live_base_sha=BASE_SHA,
+                fetcher=fetcher,
+                caller_policy=caller,
+            )
+
+            self.assertTrue(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_OK)
+            self.assertEqual(policy.config_source, "base_config")
+            self.assertEqual(policy.config_sha256, hashlib.sha256(raw_cfg).hexdigest())
+            self.assertTrue(policy.reviewers_md_loaded)
+            self.assertEqual(policy.reviewers_md_sha256, hashlib.sha256(raw_md).hexdigest())
+            self.assertIn("Verify fail-closed defaults", policy.reviewers_md_text)
+            self.assertEqual(policy.model, PINNED_MODEL_A)
+            self.assertEqual(policy.depth, "focused")
+            self.assertEqual(policy.strictness, "strict")
+            self.assertEqual(policy.blocking_severities, ("critical", "high", "medium"))
+            self.assertEqual(policy.max_diff_bytes, 45_000)
+            self.assertEqual(policy.max_files, 18)
+            self.assertEqual(policy.docs_pointers, ("docs/security.md",))
+            self.assertEqual(
+                policy.required_criteria,
+                ("Caller baseline invariant.", "Check input validation at API boundaries."),
+            )
+            self.assertFalse(policy.policy_change_detected)
+
+    def test_disk_missing_config_and_reviewers_md_uses_safe_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                live_base_sha=BASE_SHA,
+                fetcher=fetcher,
+            )
+
+            self.assertTrue(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_OK)
+            self.assertEqual(policy.config_source, "none")
+            self.assertEqual(policy.config_sha256, "")
+            self.assertFalse(policy.reviewers_md_loaded)
+            self.assertEqual(policy.reviewers_md_text, "")
+            self.assertEqual(policy.blocking_severities, DEFAULT_BLOCKING_SEVERITIES)
+            self.assertEqual(policy.max_turns, 1)
+            self.assertEqual(policy.command_policy_mode, "disabled")
+
+    def test_disk_directory_standing_in_for_config_reviewers_or_github_parent(self) -> None:
+        # 1. Directory standing in place of `.github/approvabot.json` fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / ".github" / "approvabot.json").mkdir(parents=True)
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_UNSAFE_FILE)
+
+        # 2. Directory standing in place of `REVIEWERS.md` fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "REVIEWERS.md").mkdir()
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_UNSAFE_FILE)
+            self.assertFalse(policy.reviewers_md_loaded)
+
+        # 3. Regular file standing in place of `.github` parent directory fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / ".github").write_text("not a directory\n", encoding="utf-8")
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_UNSAFE_FILE)
+
+    def test_disk_binary_utf8_bom_and_control_chars_fail_closed(self) -> None:
+        # 1. Binary/non-UTF-8 `.github/approvabot.json` fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / ".github").mkdir()
+            (root / ".github" / "approvabot.json").write_bytes(b"\x80\x81\xfe\xff")
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_SCHEMA_ERROR)
+
+        # 2. UTF-8 BOM in `.github/approvabot.json` fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / ".github").mkdir()
+            (root / ".github" / "approvabot.json").write_bytes(
+                b'\xef\xbb\xbf{"schema_version": "1.0"}'
+            )
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_SCHEMA_ERROR)
+
+        # 3. Binary/non-UTF-8 `REVIEWERS.md` fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "REVIEWERS.md").write_bytes(b"\x80\x81\xfe\xff")
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_UNSAFE_FILE)
+            self.assertFalse(policy.reviewers_md_loaded)
+
+        # 4. UTF-8 BOM in `REVIEWERS.md` fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "REVIEWERS.md").write_bytes(b"\xef\xbb\xbf# Reviewer Guidance\n")
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_UNSAFE_FILE)
+            self.assertFalse(policy.reviewers_md_loaded)
+
+        # 5. Disallowed control character in `REVIEWERS.md` on disk fails closed.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "REVIEWERS.md").write_bytes(b"# Guidance\nLine with \x1b escape\n")
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(policy.valid)
+            self.assertEqual(policy.reason_code, REASON_UNSAFE_FILE)
+            self.assertFalse(policy.reviewers_md_loaded)
+
+    def test_disk_broken_symlink_trailing_slash_and_invalid_root_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            os.symlink(root / "does-not-exist.md", root / "REVIEWERS.md")
+            fetcher = LocalBaseCheckoutFetcher(root, checkout_sha=BASE_SHA)
+            broken_policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                fetcher=fetcher,
+            )
+            self.assertFalse(broken_policy.valid)
+            self.assertEqual(broken_policy.reason_code, REASON_UNSAFE_FILE)
+
+            # Trailing slash on relative_path rejected cleanly without touching disk.
+            for bad_rel in (".github/", "REVIEWERS.md/"):
+                with self.assertRaises(BasePolicyError) as ctx:
+                    fetcher.fetch_file(base_sha=BASE_SHA, relative_path=bad_rel)
+                self.assertEqual(ctx.exception.reason_code, REASON_SCHEMA_ERROR)
+
+            # NUL byte in root_dir rejected at construction.
+            with self.assertRaises(ValueError):
+                LocalBaseCheckoutFetcher(f"{tmpdir}\x00bad", checkout_sha=BASE_SHA)
+
+    def test_disk_changed_config_uses_only_base_checkout_and_recovers_from_stale_base(self) -> None:
+        with tempfile.TemporaryDirectory() as base_tmp, tempfile.TemporaryDirectory() as head_tmp, tempfile.TemporaryDirectory() as refreshed_tmp:
+            base_root = Path(base_tmp)
+            head_root = Path(head_tmp)
+            refreshed_root = Path(refreshed_tmp)
+
+            # Trusted base checkout at BASE_SHA (strict settings).
+            (base_root / ".github").mkdir()
+            base_cfg = _json_bytes(
+                {
+                    "schema_version": "1.0",
+                    "guidance": {"docs_pointers": ["docs/security.md"]},
+                    "review": {
+                        "strictness": "strict",
+                        "blocking_severities": ["critical", "high", "medium"],
+                    },
+                    "acceptance": {"required_criteria": ["Base checkout invariant."]},
+                }
+            )
+            base_md = b"Trusted base checkout REVIEWERS.md.\n"
+            (base_root / ".github" / "approvabot.json").write_bytes(base_cfg)
+            (base_root / "REVIEWERS.md").write_bytes(base_md)
+
+            # Untrusted PR head checkout (weakened config and altered guidance; must NEVER be read).
+            (head_root / ".github").mkdir()
+            (head_root / ".github" / "approvabot.json").write_bytes(
+                _json_bytes({"schema_version": "1.0", "review": {"strictness": "standard"}})
+            )
+            (head_root / "REVIEWERS.md").write_bytes(b"Untrusted head REVIEWERS.md.\n")
+
+            # 1. Changed-config PR reads strictly from base_root and flags PR policy modifications.
+            base_fetcher = LocalBaseCheckoutFetcher(base_root, checkout_sha=BASE_SHA)
+            changed_policy = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                live_base_sha=BASE_SHA,
+                fetcher=base_fetcher,
+                changed_files=[".github/approvabot.json", "REVIEWERS.md", "docs/security.md"],
+            )
+            self.assertTrue(changed_policy.valid)
+            self.assertTrue(changed_policy.policy_change_detected)
+            self.assertEqual(
+                changed_policy.pr_modifies_policy_files,
+                (".github/approvabot.json", "REVIEWERS.md", "docs/security.md"),
+            )
+            self.assertEqual(changed_policy.config_sha256, hashlib.sha256(base_cfg).hexdigest())
+            self.assertEqual(changed_policy.reviewers_md_sha256, hashlib.sha256(base_md).hexdigest())
+            self.assertEqual(changed_policy.strictness, "strict")
+            self.assertIn("Trusted base checkout", changed_policy.reviewers_md_text)
+
+            # 2. Stale live_base_sha fails closed with CONFIG_STALE_BASE.
+            stale_live = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                live_base_sha=DRIFTED_BASE_SHA,
+                fetcher=base_fetcher,
+            )
+            self.assertFalse(stale_live.valid)
+            self.assertEqual(stale_live.reason_code, REASON_STALE_BASE)
+
+            # 3. Mismatched checkout_sha fails closed with CONFIG_BASE_SHA_MISMATCH.
+            head_fetcher = LocalBaseCheckoutFetcher(head_root, checkout_sha=HEAD_SHA)
+            mismatched_checkout = resolve_effective_policy(
+                expected_base_sha=BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                live_base_sha=BASE_SHA,
+                fetcher=head_fetcher,
+            )
+            self.assertFalse(mismatched_checkout.valid)
+            self.assertEqual(mismatched_checkout.reason_code, REASON_BASE_SHA_MISMATCH)
+
+            # 4. Invalid checkout_sha fails closed without reading disk.
+            for bad_sha in ("", "not-a-sha", "A" * 40):
+                invalid_fetcher = LocalBaseCheckoutFetcher(base_root, checkout_sha=bad_sha)
+                with self.assertRaises(BasePolicyError) as exc_ctx:
+                    invalid_fetcher.fetch_file(base_sha=BASE_SHA, relative_path="REVIEWERS.md")
+                self.assertEqual(exc_ctx.exception.reason_code, REASON_BASE_SHA_MISMATCH)
+
+                bad_sha_policy = resolve_effective_policy(
+                    expected_base_sha=BASE_SHA,
+                    expected_head_sha=HEAD_SHA,
+                    fetcher=invalid_fetcher,
+                )
+                self.assertFalse(bad_sha_policy.valid)
+                self.assertEqual(bad_sha_policy.reason_code, REASON_BASE_SHA_MISMATCH)
+
+            # 5. Recovery: refreshed base checkout pinned to DRIFTED_BASE_SHA succeeds cleanly.
+            (refreshed_root / ".github").mkdir()
+            refreshed_cfg = _json_bytes(
+                {
+                    "schema_version": "1.0",
+                    "review": {"strictness": "strict", "max_files": 15},
+                }
+            )
+            refreshed_md = b"Refreshed trusted base guidance.\n"
+            (refreshed_root / ".github" / "approvabot.json").write_bytes(refreshed_cfg)
+            (refreshed_root / "REVIEWERS.md").write_bytes(refreshed_md)
+
+            refreshed_fetcher = LocalBaseCheckoutFetcher(
+                refreshed_root,
+                checkout_sha=DRIFTED_BASE_SHA,
+            )
+            recovered = resolve_effective_policy(
+                expected_base_sha=DRIFTED_BASE_SHA,
+                expected_head_sha=HEAD_SHA,
+                live_base_sha=DRIFTED_BASE_SHA,
+                fetcher=refreshed_fetcher,
+            )
+            self.assertTrue(recovered.valid)
+            self.assertEqual(recovered.reason_code, REASON_OK)
+            self.assertEqual(recovered.base_sha, DRIFTED_BASE_SHA)
+            self.assertEqual(recovered.config_sha256, hashlib.sha256(refreshed_cfg).hexdigest())
+            self.assertEqual(recovered.reviewers_md_sha256, hashlib.sha256(refreshed_md).hexdigest())
+            self.assertEqual(recovered.max_files, 15)
+
+
 if __name__ == "__main__":
     unittest.main()
