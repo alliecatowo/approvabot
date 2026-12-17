@@ -10,7 +10,7 @@ jobs:
   report:
     name: consumer-advisory
     if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
-    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@ff59307f01f46ebd996ceaa1cbe7873ff4749973
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@0ba96ddeb96497b0173a4826b8aea5e8b2fac3e9
     permissions:
       contents: read # Resolve the pinned engine in this private repository.
       pull-requests: read # Verify metadata for this pull request.
@@ -31,6 +31,8 @@ jobs:
           REPORT: ${{ needs.report.result }}
           EXPECTED: ${{ github.event.pull_request.head.sha }}
           ACTUAL: ${{ needs.report.outputs.expected_head_sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          ACTUAL_BASE: ${{ needs.report.outputs.expected_base_sha }}
           VERDICT: ${{ needs.report.outputs.verdict }}
           REASON: ${{ needs.report.outputs.reason_code }}
           MODE: ${{ needs.report.outputs.enforcement_mode }}
@@ -38,6 +40,7 @@ jobs:
         run: |
           test "$REPORT" = success
           test "$ACTUAL" = "$EXPECTED"
+          test "$ACTUAL_BASE" = "$EXPECTED_BASE"
           test "$VERDICT" = FAIL
           test "$REASON" = PROVIDER_DISABLED
           test "$MODE" = report-only

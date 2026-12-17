@@ -216,12 +216,30 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         git_dir = REPO_ROOT / ".git"
         if git_dir.exists() and not (git_dir / "shallow").exists():
             sha = pins.pop()
+            anc = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                anc.returncode,
+                0,
+                f"Workflow pin {sha} is not a reachable ancestor of HEAD",
+            )
             for path in (REUSABLE_WORKFLOW, COMMENT_WORKFLOW):
                 pinned = subprocess.check_output(
                     ["git", "show", f"{sha}:{path.relative_to(REPO_ROOT).as_posix()}"],
                     cwd=REPO_ROOT,
                 )
                 self.assertEqual(pinned, path.read_bytes(), f"Refresh the consumer pin for {path.name}")
+
+            # Verify consumer smoke validates both head and base SHAs against the PR event.
+            smoke_verify_env = _load_yaml(SMOKE_WORKFLOW)["jobs"]["verify"]["steps"][0]["env"]
+            self.assertEqual(smoke_verify_env["EXPECTED"], "${{ github.event.pull_request.head.sha }}")
+            self.assertEqual(smoke_verify_env["ACTUAL"], "${{ needs.report.outputs.expected_head_sha }}")
+            self.assertEqual(smoke_verify_env["EXPECTED_BASE"], "${{ github.event.pull_request.base.sha }}")
+            self.assertEqual(smoke_verify_env["ACTUAL_BASE"], "${{ needs.report.outputs.expected_base_sha }}")
 
     def test_no_expression_interpolation_in_run_blocks(self) -> None:
         for wf in ALL_WORKFLOW_FILES:
@@ -291,6 +309,18 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
             )
             self.assertEqual(cat_proc.stdout.strip(), "commit")
 
+            anc_head = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", engine_sha, "HEAD"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                anc_head.returncode,
+                0,
+                f"Pinned engine SHA {engine_sha} is not a reachable ancestor of HEAD",
+            )
+
             diff_proc = subprocess.run(
                 [
                     "git",
@@ -341,13 +371,25 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         review_env = jobs["review"]["steps"][0]["env"]
         self.assertIn("inputs.provider == 'anthropic'", review_env["ANTHROPIC_API_KEY"])
 
-        # Gate must pass configured provider and review provider/model to block mock/disabled greenlights.
+        # Gate must pass configured provider, model, and exact head+base SHAs.
         gate_env = jobs["gate"]["steps"][0]["env"]
         self.assertEqual(gate_env["CLAUDE_GATE_PROVIDER"], "${{ inputs.provider }}")
         self.assertEqual(gate_env["CLAUDE_GATE_MODEL"], "${{ inputs.model }}")
+        self.assertEqual(gate_env["EXPECTED_HEAD_SHA"], "${{ needs.preflight.outputs.head_sha }}")
+        self.assertEqual(gate_env["EXPECTED_BASE_SHA"], "${{ needs.preflight.outputs.base_sha }}")
+        self.assertEqual(gate_env["REVIEWED_HEAD_SHA"], "${{ needs.review.outputs.reviewed_head_sha }}")
+        self.assertEqual(gate_env["REVIEWED_BASE_SHA"], "${{ needs.review.outputs.reviewed_base_sha }}")
         self.assertEqual(gate_env["BLOCKING_COUNT"], "${{ needs.review.outputs.blocking_count }}")
         self.assertEqual(gate_env["REVIEW_PROVIDER"], "${{ needs.review.outputs.provider }}")
         self.assertEqual(gate_env["REVIEW_MODEL"], "${{ needs.review.outputs.model }}")
+
+        # Reusable workflow must export exact head and base SHAs and engine action must forward them.
+        wf_outputs = on_block["workflow_call"]["outputs"]
+        self.assertEqual(wf_outputs["expected_base_sha"]["value"], "${{ jobs.gate.outputs.expected_base_sha }}")
+        self.assertEqual(wf_outputs["reviewed_base_sha"]["value"], "${{ jobs.gate.outputs.reviewed_base_sha }}")
+        action_outputs = _load_yaml(ENGINE_ACTION)["outputs"]
+        self.assertIn("expected_base_sha", action_outputs)
+        self.assertIn("reviewed_base_sha", action_outputs)
 
         # Separate comment workflow must default publish_comment=false and declare ZERO secrets.
         cwf = _load_yaml(COMMENT_WORKFLOW)
@@ -405,29 +447,22 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, f"jactionlint failed:\n{proc.stdout}\n{proc.stderr}")
 
-        # Validate examples by substituting the placeholder with a real 40-char SHA in a temp copy.
-        sample_sha = "a" * 40
-        with tempfile.TemporaryDirectory() as tmp:
-            wf_dir = Path(tmp) / ".github" / "workflows"
-            wf_dir.mkdir(parents=True)
-            targets: list[str] = []
-            for example in (EXAMPLE_REPORT_ONLY, EXAMPLE_ENFORCED, EXAMPLE_WITH_COMMENT):
-                dst = wf_dir / example.name
-                dst.write_text(
-                    example.read_text(encoding="utf-8").replace("<PINNED_40_CHAR_COMMIT_SHA>", sample_sha),
-                    encoding="utf-8",
-                )
-                targets.append(str(dst))
-            ex_proc = subprocess.run(
-                [jactionlint_bin, "--strict-exit", *targets],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(
-                ex_proc.returncode,
-                0,
-                f"jactionlint failed on examples:\n{ex_proc.stdout}\n{ex_proc.stderr}",
-            )
+        ex_proc = subprocess.run(
+            [
+                jactionlint_bin,
+                "--strict-exit",
+                str(EXAMPLE_REPORT_ONLY),
+                str(EXAMPLE_ENFORCED),
+                str(EXAMPLE_WITH_COMMENT),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            ex_proc.returncode,
+            0,
+            f"jactionlint failed on examples:\n{ex_proc.stdout}\n{ex_proc.stderr}",
+        )
 
 
 class TestWorkflowPathsEndToEnd(unittest.TestCase):
@@ -458,6 +493,7 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
     def test_workflow_path_enforced_pass_and_optional_deduped_comment(self) -> None:
         pr_obj = self.same_repo_event["pull_request"]
         head_sha = pr_obj["head"]["sha"]
+        base_sha = pr_obj["base"]["sha"]
         cfg = GateConfig(mode="enforce", provider="anthropic", model=VALID_MODEL)
 
         # 1. preflight
@@ -516,7 +552,10 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
         )
         self.assertEqual(verdict.verdict, "PASS")
         rev_b64 = build_review_comment_payload_b64(
-            verdict, expected_head_sha=head_sha, enforcement_mode=cfg.mode
+            verdict,
+            expected_head_sha=head_sha,
+            expected_base_sha=base_sha,
+            enforcement_mode=cfg.mode,
         )
 
         # 3. gate
@@ -528,10 +567,12 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
             preflight_eligible=pf.eligible,
             preflight_reason_code=pf.reason_code,
             expected_head_sha=pf.head_sha,
+            expected_base_sha=pf.base_sha,
             review_result="success",
             review_verdict=verdict.verdict,
             review_reason_code=verdict.reason_code,
             reviewed_head_sha=verdict.reviewed_head_sha,
+            reviewed_base_sha=verdict.base_sha,
             exact_head_verified=verdict.exact_head_verified,
             blocking_count=verdict.blocking_count,
             review_provider=verdict.provider,
@@ -548,8 +589,19 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
         )
         self.assertTrue(final_b64)
 
-        # 4. separate optional comment publisher
-        stored_comments: list[dict] = []
+        # 4. separate optional comment publisher (with unrelated bot & quoted marker present)
+        stored_comments: list[dict] = [
+            {
+                "id": 99,
+                "body": "<!-- claude-review-gate:summary:v1 repo=acme/widget pr=42 -->\nOther bot",
+                "user": {"login": "other-bot[bot]", "type": "Bot"},
+            },
+            {
+                "id": 100,
+                "body": "> <!-- claude-review-gate:summary:v1 repo=acme/widget pr=42 -->\nQuoted",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            },
+        ]
 
         def _comment_opener(req, timeout):
             method = req.get_method()
@@ -560,7 +612,12 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
             if method == "POST" and "/comments" in req.full_url:
                 body = json.loads(req.data.decode("utf-8"))["body"]
                 stored_comments.append(
-                    {"id": 501, "body": body, "user": {"login": "github-actions[bot]", "type": "Bot"}}
+                    {
+                        "id": 501,
+                        "body": body,
+                        "user": {"login": "github-actions[bot]", "type": "Bot"},
+                        "performed_via_github_app": {"slug": "github-actions"},
+                    }
                 )
                 return 201, json.dumps({"id": 501}).encode("utf-8")
             raise AssertionError(f"{method} {req.full_url}")
@@ -576,6 +633,24 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
         )
         self.assertEqual(pub.action, "created")
         self.assertEqual(pub.comment_id, 501)
+
+        # 5. Same head with changed live base SHA skips comment write cleanly.
+        drifted_base_pr = json.loads(json.dumps(pr_obj))
+        drifted_base_pr["base"]["sha"] = "9" * 40
+        pub_stale_base = run_publish_comment(
+            publish_enabled=True,
+            comment_payload_b64=final_b64,
+            event_name="pull_request",
+            repository="acme/widget",
+            event_payload=self.same_repo_event,
+            trust_config=cfg,
+            comment_client=GitHubCommentClient(
+                "ghs_cmt",
+                opener=lambda req, timeout: (200, json.dumps(drifted_base_pr).encode("utf-8")),
+            ),
+        )
+        self.assertEqual(pub_stale_base.action, "skipped")
+        self.assertEqual(pub_stale_base.reason_code, "STALE_BASE_SKIPPED")
 
     def test_workflow_path_fork_pr_skips_review_and_emits_no_comment_payload(self) -> None:
         cfg = GateConfig(mode="enforce", provider="anthropic", model=VALID_MODEL)
@@ -596,10 +671,12 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
             preflight_eligible=pf.eligible,
             preflight_reason_code=pf.reason_code,
             expected_head_sha=pf.head_sha,
+            expected_base_sha=pf.base_sha,
             review_result="skipped",
             review_verdict="",
             review_reason_code="",
             reviewed_head_sha="",
+            reviewed_base_sha="",
             exact_head_verified=False,
         )
         self.assertEqual(dec.verdict, "FAIL")
@@ -659,10 +736,12 @@ class TestWorkflowPathsEndToEnd(unittest.TestCase):
                     "PREFLIGHT_ELIGIBLE": pf_kv["eligible"],
                     "PREFLIGHT_REASON_CODE": pf_kv["reason_code"],
                     "EXPECTED_HEAD_SHA": pf_kv["head_sha"],
+                    "EXPECTED_BASE_SHA": pf_kv["base_sha"],
                     "REVIEW_RESULT": "skipped",
                     "REVIEW_VERDICT": "",
                     "REVIEW_REASON_CODE": "",
                     "REVIEWED_HEAD_SHA": "",
+                    "REVIEWED_BASE_SHA": "",
                     "EXACT_HEAD_VERIFIED": "false",
                     "BLOCKING_COUNT": "0",
                     "REVIEW_PROVIDER": "",
