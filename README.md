@@ -163,6 +163,10 @@ jactionlint --profile correctness --strict-exit
 zizmor --offline --pedantic .github/workflows/ .github/actions/
 ```
 
+### Local Installation & Invocation
+
+Production use is through the pinned composite action. For local use, `pip install .` installs a `claude-review-gate` console script (`claude-review-gate engine-digest`). Without installing, `PYTHONPATH=src python3 -m claude_review_gate.cli <command>` still works. `python -m claude_review_gate` is intentionally not provided: a `__main__.py` would change the pinned engine package digest and require re-pinning the engine commit.
+
 ### Maintaining the Immutable Engine & Workflow Pins
 
 Because `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude-review-comment.yml` pin the trusted composite action `alliecatowo/claude-review-gate/.github/actions/engine@<ENGINE_SHA>` and its cryptographic SHA-256 package digest (`expected_engine_digest`), and callers pin the resulting workflow commit `<WORKFLOW_SHA>`:
