@@ -27,7 +27,6 @@ class FailedJob:
     job_id: int
     job_url: str
     step_number: int | None
-    exit_code: int | None
 
 
 def _id(value: Any) -> bool:
@@ -65,22 +64,6 @@ def _matches(pr: PullRequestContext, ci: CITrigger, run: dict) -> bool:
             and pair["head"]["sha"] == pr.head_sha)
 
 
-def _exit_code(items: list[dict]) -> int | None:
-    # Never quote an annotation: it may contain a credential, URL, command or PR input.
-    codes = set()
-    if not isinstance(items, list) or len(items) > 100:
-        return None
-    for item in items:
-        if not isinstance(item, dict) or item.get("annotation_level") != "failure":
-            continue
-        message = item.get("message")
-        if isinstance(message, str) and item.get("path") == ".github":
-            match = re.fullmatch(r"Process completed with exit code ([1-9][0-9]{0,2})\.", message)
-            if match:
-                codes.add(int(match[1]))
-    return codes.pop() if len(codes) == 1 else None
-
-
 def select_failed_jobs(
     pr: PullRequestContext,
     ci: CITrigger,
@@ -89,12 +72,11 @@ def select_failed_jobs(
     *,
     timing: str,
     investigate: bool = False,
-    annotations: dict[int, list[dict]] | None = None,
 ) -> tuple[FailedJob, ...]:
     """Match a fresh PR and latest run/jobs response from GitHub against a trusted trigger.
 
-    Supply optional check annotations keyed by the job's check-run ID. Return at most three
-    failed jobs. An empty tuple means no publishable evidence, never a successful check.
+    Return at most three failed jobs. Never infer an exit code from annotations.
+    An empty tuple means no publishable evidence, never a successful check.
     Display only trusted workflow labels alongside these IDs. Revalidate before publishing.
     """
     if investigate is not True or timing != "after_ci":
@@ -124,11 +106,7 @@ def select_failed_jobs(
             url = f"https://github.com/{pr.repository}/actions/runs/{ci.run_id}/job/{ident}"
             if job["html_url"] != url:
                 return ()
-            code = None
-            check_url = f"https://api.github.com/repos/{pr.repository}/check-runs/{ident}"
-            if annotations and job.get("check_run_url") == check_url:
-                code = _exit_code(annotations.get(ident, []))
-            failures.append(FailedJob(ident, url, min(steps, default=None), code))
+            failures.append(FailedJob(ident, url, min(steps, default=None)))
         return tuple(failures[:3])
     except (KeyError, TypeError, IndexError, AttributeError):
         return ()

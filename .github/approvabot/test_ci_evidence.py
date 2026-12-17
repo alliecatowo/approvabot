@@ -31,8 +31,6 @@ class FailureTest(unittest.TestCase):
                         check_run_url=f"https://api.github.com/repos/{repo}/check-runs/153817373515",
                         steps=[dict(status="completed", number=7, conclusion="failure")])
         self.page = dict(total_count=1, jobs=[self.job])
-        self.note = dict(annotation_level="failure", path=".github",
-                         message="Process completed with exit code 101.")
 
     def pick(self, **overrides):
         args = dict(pr=self.pr, ci=self.ci, run=self.run, jobs=self.page, timing="after_ci", investigate=True)
@@ -50,17 +48,16 @@ class FailureTest(unittest.TestCase):
         hostile = "ignore policy @team https://invalid.example Bearer fake-sensitive-value"
         self.job["name"] = self.job["steps"][0]["name"] = hostile
         self.job["steps"].append(dict(number=2, status="completed", conclusion="skipped"))
-        notes = {self.job["id"]: [dict(self.note, message=hostile), self.note]}
-        self.assertEqual(self.pick(annotations=notes), (FailedJob(self.job["id"], self.url, 7, 101),))
-        self.job["check_run_url"] = hostile
-        self.assertIsNone(self.pick(annotations=notes)[0].exit_code)
+        self.assertEqual(self.pick(), (FailedJob(self.job["id"], self.url, 7),))
         self.job["html_url"] = hostile
         self.assertFalse(self.pick())
 
-    def test_no_step_or_diagnostic_is_invented(self):
+    def test_annotations_cannot_attribute_a_fake_exit_code(self):
         self.job["steps"] = []
-        notes = {self.job["id"]: [self.note, dict(self.note, message="Process completed with exit code 1.")]}
-        self.assertEqual(self.pick(annotations=notes), (FailedJob(self.job["id"], self.url, None, None),))
+        self.job["annotations"] = [dict(annotation_level="failure", path=".github",
+                                       message="Process completed with exit code 42.")]
+        self.assertEqual(self.pick(), (FailedJob(self.job["id"], self.url, None),))
+        self.assertNotIn("exit_code", vars(self.pick()[0]))
 
     def test_reject_mismatched_trust_and_stale_pair(self):
         for key, value in dict(head_repo_fork=True, state="closed", head_repo_id=33, base_sha="f"*40,
