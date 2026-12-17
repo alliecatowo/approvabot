@@ -19,7 +19,7 @@ MIN_QUOTE = 6
 HARD_SENTENCE = 600
 
 # finding.line == 0 means the quoted code is in this file's diff but has no unique changed line.
-Item = namedtuple("Item", "finding key replacement")
+Item = namedtuple("Item", "finding key replacement related", defaults=(None,))
 Placement = namedtuple("Placement", "items withheld")
 # head: last head this bot reviewed. Its line comments that are still attached to a line, as
 # keys {finding key: comment id} and spots {(path, side, line): comment id}. known is False when
@@ -115,10 +115,10 @@ def exact_replacement(offer, finding, text):
     return new
 
 
-def place(findings, diff, offers=None):
+def place(findings, diff, offers=None, links=None):
     """Anchor each finding to a verified line, keep it unanchored, or withhold it."""
     files = {item.filename: item for item in diff.files}
-    kept, withheld, loose, replacements = [], [], set(), {}
+    kept, withheld, loose, replacements, related = [], [], set(), {}, {}
     for finding in findings:
         source = files.get(finding.file)
         line = _locate(finding, diff, source) if source else None
@@ -130,13 +130,17 @@ def place(findings, diff, offers=None):
         kept.append(placed)
         if not line:
             loose.add(placed)
-        offer = (offers or {}).get((finding.file, finding.line, finding.side, finding.title))
+        key = (finding.file, finding.line, finding.side, finding.title)
+        offer = (offers or {}).get(key)
+        evidence = (finding.evidence, finding.description, finding.recommendation)
+        if ref := (links or {}).get(key + evidence):
+            related[placed] = ref
         if line and offer is not None:
             replacements[placed] = exact_replacement(offer, placed, _lines(source, placed.side)[line])
     used, items = Counter(), []
     for finding in _collapse(kept):
         final = replace(finding, line=0) if finding in loose else finding
-        items.append(Item(final, _key(final, files[final.file], used), replacements.get(finding)))
+        items.append(Item(final, _key(final, files[final.file], used), replacements.get(finding), related.get(finding)))
     return Placement(items, withheld)
 
 
@@ -187,14 +191,18 @@ def _title(finding):
     return prose(finding.title).rstrip(".")
 
 
-def _detail(finding):
-    return [prose(finding.description), f"**Fix:** {prose(finding.recommendation)}"]
+def _detail(item):
+    finding = item.finding
+    detail = [prose(finding.description), f"**Fix:** {prose(finding.recommendation)}"]
+    if item.related is not None:
+        detail.append(item.related.markdown())
+    return detail
 
 
 def line_comment(item):
     finding = item.finding
     blocks = [f"**{_title(finding)}**"]
-    blocks += _detail(finding)
+    blocks += _detail(item)
     if item.replacement is not None:
         blocks.append(f"```suggestion\n{item.replacement}\n```")
     return "\n\n".join(blocks)
@@ -239,7 +247,7 @@ def render(result, placement, diff, history, scope, *, merge_base, paths):
         if f.severity == "info" or item.key in history.keys:
             continue
         location = _location(f, sources.get(f.file), scope, merge_base, paths)
-        text = f"**{_title(f)}** · {location}\n\n" + "\n\n".join(_detail(f))
+        text = f"**{_title(f)}** · {location}\n\n" + "\n\n".join(_detail(item))
         fallback.append(text)
         if not f.line or not history.known or len(comments) >= MAX_INLINE:
             loose.append(text)
