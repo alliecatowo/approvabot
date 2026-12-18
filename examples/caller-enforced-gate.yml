@@ -42,7 +42,7 @@ jobs:
       # Keep provider: 'none' until offline + report-only shadow verification passes
       # (provider: 'none' and 'mock' ALWAYS fail closed and can never greenlight enforcement).
       # When ready to enforce live Claude reviews, set provider: 'anthropic', set an
-      # explicit pinned Claude model ID (e.g. 'claude-sonnet-4-5-20250929'), and
+      # explicit active Claude API model ID compatible with the adapter (see README.md), and
       # uncomment the explicit secret block below (never use 'secrets: inherit').
       provider: "none"
       model: ""

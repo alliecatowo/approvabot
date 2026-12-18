@@ -37,7 +37,7 @@ jobs:
       opt_in_label: "claude-review"
       # Keep provider: 'none' and model: '' during offline/dry-run validation.
       # When enabling live Claude reviews, set provider: 'anthropic', specify an
-      # explicit pinned Claude model ID (e.g. 'claude-sonnet-4-5-20250929'), and
+      # explicit active Claude API model ID compatible with the adapter (see README.md), and
       # uncomment the explicit secret block below (never use 'secrets: inherit').
       provider: "none"
       model: ""
