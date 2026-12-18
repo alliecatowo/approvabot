@@ -43,8 +43,12 @@ class TestReview(unittest.TestCase):
         review.verify_engine(Path("engine/src/claude_review_gate"))
 
     def setUp(self):
-        self.enterContext(patch.object(socket, "socket", side_effect=AssertionError("No network")))
-        self.enterContext(patch.object(review, "call", side_effect=self.transport))
+        for patcher in (
+            patch.object(socket, "socket", side_effect=AssertionError("No network")),
+            patch.object(review, "call", side_effect=self.transport),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.pr = [deepcopy(PR) for _ in range(3)]
         self.diff = deepcopy(DIFF)
         self.claims = dict(event_name="workflow_run", repository=review.REPO,
