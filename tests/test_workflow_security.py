@@ -40,6 +40,7 @@ APPROVABOT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "approvabot-pr.yml"
 APPROVABOT_DIR = REPO_ROOT / ".github" / "approvabot"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 EXAMPLE_REPORT_ONLY = REPO_ROOT / "examples" / "caller-report-only.yml"
+EXAMPLE_DISABLED_PILOT = REPO_ROOT / "examples" / "caller-disabled-pilot.yml"
 EXAMPLE_ENFORCED = REPO_ROOT / "examples" / "caller-enforced-gate.yml"
 EXAMPLE_WITH_COMMENT = REPO_ROOT / "examples" / "caller-with-optional-comment.yml"
 RULESET_TEMPLATE = REPO_ROOT / "examples" / "ruleset-auto-merge-reference.json"
@@ -52,6 +53,7 @@ ALL_WORKFLOW_FILES = (
     EXAMPLE_REPORT_ONLY,
     EXAMPLE_ENFORCED,
     EXAMPLE_WITH_COMMENT,
+    EXAMPLE_DISABLED_PILOT,
 )
 READ_ONLY_WORKFLOW_FILES = (
     REUSABLE_WORKFLOW,
@@ -59,6 +61,7 @@ READ_ONLY_WORKFLOW_FILES = (
     SMOKE_WORKFLOW,
     EXAMPLE_REPORT_ONLY,
     EXAMPLE_ENFORCED,
+    EXAMPLE_DISABLED_PILOT,
 )
 
 SHA_PINNED_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
@@ -219,9 +222,10 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
 
     def test_consumer_smoke_and_examples_pin_the_current_reusable_workflows(self) -> None:
         pins = set()
-        for path in (SMOKE_WORKFLOW, EXAMPLE_REPORT_ONLY, EXAMPLE_ENFORCED, EXAMPLE_WITH_COMMENT):
+        callers = (SMOKE_WORKFLOW, EXAMPLE_REPORT_ONLY, EXAMPLE_ENFORCED, EXAMPLE_WITH_COMMENT, EXAMPLE_DISABLED_PILOT)
+        for path in callers:
             for name, job in _load_yaml(path)["jobs"].items():
-                if path == SMOKE_WORKFLOW and name == "verify":
+                if path in (SMOKE_WORKFLOW, EXAMPLE_DISABLED_PILOT) and name == "verify":
                     continue
                 pin = CALLER_PIN_RE.fullmatch(job["uses"])
                 self.assertIsNotNone(pin)
@@ -262,6 +266,21 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         self.assertEqual(smoke_verify_env["ACTUAL"], "${{ needs.report.outputs.expected_head_sha }}")
         self.assertEqual(smoke_verify_env["EXPECTED_BASE"], "${{ github.event.pull_request.base.sha }}")
         self.assertEqual(smoke_verify_env["ACTUAL_BASE"], "${{ needs.report.outputs.expected_base_sha }}")
+
+    def test_disabled_pilot_uses_no_provider_credentials_or_write_permissions(self) -> None:
+        jobs = _load_yaml(EXAMPLE_DISABLED_PILOT)["jobs"]
+        self.assertEqual(set(jobs), {"advisory", "verify"})
+        advisory = jobs["advisory"]
+        self.assertEqual(advisory["with"], {
+            "mode": "report-only",
+            "opt_in_mode": "label",
+            "opt_in_label": "claude-review",
+            "provider": "none",
+        })
+        self.assertNotIn("secrets", advisory)
+        self.assertEqual(advisory["permissions"], {"contents": "read", "pull-requests": "read"})
+        self.assertEqual(jobs["verify"]["permissions"], {})
+        self.assertTrue(all("uses" not in step for step in jobs["verify"]["steps"]))
 
     def test_no_expression_interpolation_in_run_blocks(self) -> None:
         for wf in ALL_WORKFLOW_FILES:
@@ -632,6 +651,7 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                 str(EXAMPLE_REPORT_ONLY),
                 str(EXAMPLE_ENFORCED),
                 str(EXAMPLE_WITH_COMMENT),
+                str(EXAMPLE_DISABLED_PILOT),
             ],
             capture_output=True,
             text=True,
