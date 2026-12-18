@@ -1,0 +1,158 @@
+{
+  "schema_version": "1.0",
+  "status": "unregistered_design_artifact",
+  "environment": "sandbox",
+  "live_app_registered": false,
+  "publisher_identity": {
+    "product_name": "ApprovaBot",
+    "app_slug": "approvabot-sandbox",
+    "bot_login": "approvabot-sandbox[bot]",
+    "future_public_app_slug": "approvabot",
+    "future_public_bot_login": "approvabot[bot]",
+    "expected_app_id": null,
+    "icon_asset": "examples/approvabot-identity/approvabot-icon.svg",
+    "checks_manifest": "examples/approvabot-identity/approvabot-checks-manifest.v1.json",
+    "optional_comment_manifest": "examples/approvabot-identity/approvabot-comment-manifest.v1.json",
+    "require_performed_via_github_app": true
+  },
+  "two_zone_separation": {
+    "zone1_review_runtime": {
+      "role": "read_only_review_runtime",
+      "workflow_permissions": {
+        "contents": "read",
+        "pull-requests": "read"
+      },
+      "forbid_github_app_signing_keys": true,
+      "forbid_write_installation_tokens": true,
+      "forbid_pr_code_checkout": true,
+      "require_exact_head_and_base_binding": true,
+      "require_changed_line_evidence": true
+    },
+    "zone2_optional_publisher": {
+      "role": "narrowly_scoped_publisher",
+      "forbid_ai_provider_credentials": true,
+      "forbid_model_inference": true,
+      "require_live_pr_head_and_base_match": true,
+      "live_pr_read_auth_mode": "actions_readonly_github_token_in_sandbox_or_pull_requests_read_in_oidc_broker",
+      "allowed_events": [
+        "pull_request"
+      ],
+      "forbid_forks_and_cross_repo": true,
+      "require_pinned_engine_sha_and_digest": true,
+      "require_oidc_broker_before_public_marketplace": true
+    }
+  },
+  "installation_scope": {
+    "repository_selection": "selected",
+    "allowed_repositories": [
+      "<owner>/<disposable-sandbox-repo>"
+    ],
+    "allowed_repository_ids": [],
+    "preserve_report_only_defaults_for": [
+      "alliecatowo/lumen",
+      "alliecatowo/ticket-master"
+    ],
+    "preserve_repository_opt_in": true,
+    "repo_by_repo_graduation_required": true,
+    "independent_evidence_review_required": true
+  },
+  "publication_surface": {
+    "default_surface": "check_run",
+    "check_run_name": "approvabot / gate",
+    "report_only_check_run_name": "approvabot / report",
+    "allow_summary_comment": false,
+    "allow_issue_filing": false,
+    "allow_pr_reviews_or_approvals": false,
+    "allow_merge_or_auto_merge": false,
+    "allow_bypass_roles": false
+  },
+  "token_policy": {
+    "jwt_algorithm": "RS256",
+    "jwt_max_ttl_seconds": 300,
+    "single_repository_scoping_required": true,
+    "scope_field": "repository_ids",
+    "permissions_intersection": {
+      "checks": "write"
+    },
+    "forbidden_permissions": [
+      "actions",
+      "administration",
+      "contents",
+      "deployments",
+      "environments",
+      "issues",
+      "members",
+      "organization_administration",
+      "organization_hooks",
+      "organization_projects",
+      "organization_secrets",
+      "organization_self_hosted_runners",
+      "packages",
+      "pages",
+      "pull_requests",
+      "repository_hooks",
+      "secrets",
+      "security_events",
+      "statuses",
+      "workflows"
+    ],
+    "verify_granted_permissions_before_use": true,
+    "revoke_via_delete_installation_token_always": true,
+    "expected_revoke_http_status": 204,
+    "expose_token_to_provider_prompts": false,
+    "expose_token_to_pr_code_jobs": false
+  },
+  "rate_limits": {
+    "max_token_mints_per_pr_event": 1,
+    "max_check_run_writes_per_pr_head": 1,
+    "concurrency_cancel_in_progress": true,
+    "respect_github_retry_after": true,
+    "fail_closed_on_revoked_or_uninstalled": true
+  },
+  "distribution_separation": {
+    "initial_distribution_path": "existing_public_action_and_report_only_pilots",
+    "public_action_repository": "alliecatowo/claude-review-gate-action",
+    "public_action_release_tag": "v0.1.0",
+    "public_action_release_sha": "cdd3ad0c77daaccedebdb80bbeb66bf4d2e53cd8",
+    "public_workflow_pin_sha": "5aadac657a127a41cc94c33ef5ff40f4465d9868",
+    "public_engine_pin_sha": "d280bad81a0fa60154e3cde9f8689a9b49fc830e",
+    "private_staging_repository": "alliecatowo/claude-review-gate",
+    "modifies_existing_public_v0_1_0_release": false
+  },
+  "audit_receipt_schema": {
+    "required_fields": [
+      "installation_id",
+      "repository",
+      "pr_number",
+      "base_sha",
+      "head_sha",
+      "workflow_ref",
+      "engine_digest",
+      "token_minted_at",
+      "token_revoked_at",
+      "action",
+      "non_approval_attestation"
+    ],
+    "allowed_actions": [
+      "create_check_run",
+      "update_check_run",
+      "skip_stale_head",
+      "skip_untrusted_fork",
+      "fail_closed_provider_unavailable",
+      "fail_closed_revoked_or_uninstalled"
+    ],
+    "example_receipt": {
+      "installation_id": 0,
+      "repository": "example-org/disposable-sandbox",
+      "pr_number": 1,
+      "base_sha": "0000000000000000000000000000000000000000",
+      "head_sha": "1111111111111111111111111111111111111111",
+      "workflow_ref": "alliecatowo/claude-review-gate-action/.github/workflows/claude-review-gate.yml@5aadac657a127a41cc94c33ef5ff40f4465d9868",
+      "engine_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "token_minted_at": "2026-01-01T00:00:00Z",
+      "token_revoked_at": "2026-01-01T00:00:04Z",
+      "action": "create_check_run",
+      "non_approval_attestation": "check_run_only_no_pr_review_approval_or_merge"
+    }
+  }
+}

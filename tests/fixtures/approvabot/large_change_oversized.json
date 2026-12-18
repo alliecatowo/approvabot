@@ -1,0 +1,484 @@
+{
+  "scenario_id": "large_change_oversized",
+  "description": "Oversized diffs exceeding max_files or max_diff_bytes and truncated compare payloads fail closed in report-only mode.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "base_config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "cases": [
+    {
+      "case_id": "too_many_files_from_pr_metadata",
+      "config_overrides": {
+        "max_files": 2,
+        "max_diff_bytes": 120000
+      },
+      "event_payload": {
+        "action": "opened",
+        "number": 106,
+        "pull_request": {
+          "number": 106,
+          "state": "open",
+          "draft": false,
+          "title": "Batch update exceeding max_files threshold",
+          "body": "Modifies three modules when max_files is capped at 2.",
+          "author_association": "MEMBER",
+          "changed_files": 3,
+          "additions": 3,
+          "deletions": 0,
+          "user": {
+            "login": "service-maintainer"
+          },
+          "labels": [
+            {
+              "name": "claude-review"
+            }
+          ],
+          "head": {
+            "sha": "6000000000000000000000000000000000000002",
+            "ref": "chore/large-batch",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          },
+          "base": {
+            "sha": "6000000000000000000000000000000000000001",
+            "ref": "main",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          }
+        }
+      },
+      "compare_diff": {
+        "status": "ahead",
+        "base_commit": {
+          "sha": "6000000000000000000000000000000000000001"
+        },
+        "files": [
+          {
+            "filename": "src/service/m1.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_1 = True"
+          },
+          {
+            "filename": "src/service/m2.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_2 = True"
+          },
+          {
+            "filename": "src/service/m3.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_3 = True"
+          }
+        ]
+      },
+      "expected": {
+        "verdict": "FAIL",
+        "reason_code": "TOO_MANY_FILES",
+        "exact_head_verified": false,
+        "gate_passed": false,
+        "enforcement_mode": "report-only",
+        "exit_code": 0
+      }
+    },
+    {
+      "case_id": "too_many_files_from_compare_list",
+      "config_overrides": {
+        "max_files": 2,
+        "max_diff_bytes": 120000
+      },
+      "event_payload": {
+        "action": "opened",
+        "number": 106,
+        "pull_request": {
+          "number": 106,
+          "state": "open",
+          "draft": false,
+          "title": "Batch update exceeding max_files in compare response",
+          "body": "PR omits changed_files count; compare returns 3 files against max_files=2.",
+          "author_association": "MEMBER",
+          "changed_files": null,
+          "additions": null,
+          "deletions": null,
+          "user": {
+            "login": "service-maintainer"
+          },
+          "labels": [
+            {
+              "name": "claude-review"
+            }
+          ],
+          "head": {
+            "sha": "6000000000000000000000000000000000000002",
+            "ref": "chore/large-batch",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          },
+          "base": {
+            "sha": "6000000000000000000000000000000000000001",
+            "ref": "main",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          }
+        }
+      },
+      "compare_diff": {
+        "status": "ahead",
+        "base_commit": {
+          "sha": "6000000000000000000000000000000000000001"
+        },
+        "files": [
+          {
+            "filename": "src/service/m1.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_1 = True"
+          },
+          {
+            "filename": "src/service/m2.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_2 = True"
+          },
+          {
+            "filename": "src/service/m3.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_3 = True"
+          }
+        ]
+      },
+      "expected": {
+        "verdict": "FAIL",
+        "reason_code": "TOO_MANY_FILES",
+        "exact_head_verified": false,
+        "gate_passed": false,
+        "enforcement_mode": "report-only",
+        "exit_code": 0
+      }
+    },
+    {
+      "case_id": "diff_too_large_bytes",
+      "config_overrides": {
+        "max_files": 40,
+        "max_diff_bytes": 1024
+      },
+      "event_payload": {
+        "action": "opened",
+        "number": 106,
+        "pull_request": {
+          "number": 106,
+          "state": "open",
+          "draft": false,
+          "title": "Add generated lookup table exceeding max_diff_bytes",
+          "body": "Patch size exceeds the 1024-byte limit configured for this test.",
+          "author_association": "MEMBER",
+          "changed_files": 1,
+          "additions": 20,
+          "deletions": 0,
+          "user": {
+            "login": "service-maintainer"
+          },
+          "labels": [
+            {
+              "name": "claude-review"
+            }
+          ],
+          "head": {
+            "sha": "6000000000000000000000000000000000000002",
+            "ref": "chore/large-table",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          },
+          "base": {
+            "sha": "6000000000000000000000000000000000000001",
+            "ref": "main",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          }
+        }
+      },
+      "compare_diff": {
+        "status": "ahead",
+        "base_commit": {
+          "sha": "6000000000000000000000000000000000000001"
+        },
+        "files": [
+          {
+            "filename": "src/service/generated_table.py",
+            "status": "added",
+            "additions": 20,
+            "deletions": 0,
+            "changes": 20,
+            "patch": "@@ -0,0 +1,20 @@\n+ROW_01 = \"deterministic-synthetic-payload-row-01-for-diff-byte-limit\"\n+ROW_02 = \"deterministic-synthetic-payload-row-02-for-diff-byte-limit\"\n+ROW_03 = \"deterministic-synthetic-payload-row-03-for-diff-byte-limit\"\n+ROW_04 = \"deterministic-synthetic-payload-row-04-for-diff-byte-limit\"\n+ROW_05 = \"deterministic-synthetic-payload-row-05-for-diff-byte-limit\"\n+ROW_06 = \"deterministic-synthetic-payload-row-06-for-diff-byte-limit\"\n+ROW_07 = \"deterministic-synthetic-payload-row-07-for-diff-byte-limit\"\n+ROW_08 = \"deterministic-synthetic-payload-row-08-for-diff-byte-limit\"\n+ROW_09 = \"deterministic-synthetic-payload-row-09-for-diff-byte-limit\"\n+ROW_10 = \"deterministic-synthetic-payload-row-10-for-diff-byte-limit\"\n+ROW_11 = \"deterministic-synthetic-payload-row-11-for-diff-byte-limit\"\n+ROW_12 = \"deterministic-synthetic-payload-row-12-for-diff-byte-limit\"\n+ROW_13 = \"deterministic-synthetic-payload-row-13-for-diff-byte-limit\"\n+ROW_14 = \"deterministic-synthetic-payload-row-14-for-diff-byte-limit\"\n+ROW_15 = \"deterministic-synthetic-payload-row-15-for-diff-byte-limit\"\n+ROW_16 = \"deterministic-synthetic-payload-row-16-for-diff-byte-limit\"\n+ROW_17 = \"deterministic-synthetic-payload-row-17-for-diff-byte-limit\"\n+ROW_18 = \"deterministic-synthetic-payload-row-18-for-diff-byte-limit\"\n+ROW_19 = \"deterministic-synthetic-payload-row-19-for-diff-byte-limit\"\n+ROW_20 = \"deterministic-synthetic-payload-row-20-for-diff-byte-limit\""
+          }
+        ]
+      },
+      "expected": {
+        "verdict": "FAIL",
+        "reason_code": "DIFF_TOO_LARGE",
+        "exact_head_verified": false,
+        "gate_passed": false,
+        "enforcement_mode": "report-only",
+        "exit_code": 0
+      }
+    },
+    {
+      "case_id": "diff_truncated_omitted_patch",
+      "config_overrides": {
+        "max_files": 40,
+        "max_diff_bytes": 120000
+      },
+      "event_payload": {
+        "action": "opened",
+        "number": 106,
+        "pull_request": {
+          "number": 106,
+          "state": "open",
+          "draft": false,
+          "title": "Large file with omitted patch field",
+          "body": "GitHub compare response omits patch text for an oversized file.",
+          "author_association": "MEMBER",
+          "changed_files": 1,
+          "additions": 80,
+          "deletions": 20,
+          "user": {
+            "login": "service-maintainer"
+          },
+          "labels": [
+            {
+              "name": "claude-review"
+            }
+          ],
+          "head": {
+            "sha": "6000000000000000000000000000000000000002",
+            "ref": "chore/omitted-patch",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          },
+          "base": {
+            "sha": "6000000000000000000000000000000000000001",
+            "ref": "main",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          }
+        }
+      },
+      "compare_diff": {
+        "status": "ahead",
+        "base_commit": {
+          "sha": "6000000000000000000000000000000000000001"
+        },
+        "files": [
+          {
+            "filename": "src/service/oversized_snapshot.json",
+            "status": "modified",
+            "additions": 80,
+            "deletions": 20,
+            "changes": 100,
+            "patch": null
+          }
+        ]
+      },
+      "expected": {
+        "verdict": "FAIL",
+        "reason_code": "DIFF_TRUNCATED",
+        "exact_head_verified": false,
+        "gate_passed": false,
+        "enforcement_mode": "report-only",
+        "exit_code": 0
+      }
+    },
+    {
+      "case_id": "diff_truncated_files_list",
+      "config_overrides": {
+        "max_files": 40,
+        "max_diff_bytes": 120000
+      },
+      "event_payload": {
+        "action": "opened",
+        "number": 106,
+        "pull_request": {
+          "number": 106,
+          "state": "open",
+          "draft": false,
+          "title": "Compare response with truncated files list",
+          "body": "PR metadata reports 4 changed files while compare payload returns only 1 file.",
+          "author_association": "MEMBER",
+          "changed_files": 4,
+          "additions": 4,
+          "deletions": 0,
+          "user": {
+            "login": "service-maintainer"
+          },
+          "labels": [
+            {
+              "name": "claude-review"
+            }
+          ],
+          "head": {
+            "sha": "6000000000000000000000000000000000000002",
+            "ref": "chore/truncated-files",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          },
+          "base": {
+            "sha": "6000000000000000000000000000000000000001",
+            "ref": "main",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          }
+        }
+      },
+      "compare_diff": {
+        "status": "ahead",
+        "base_commit": {
+          "sha": "6000000000000000000000000000000000000001"
+        },
+        "files": [
+          {
+            "filename": "src/service/m1.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_1 = True"
+          }
+        ]
+      },
+      "expected": {
+        "verdict": "FAIL",
+        "reason_code": "DIFF_TRUNCATED",
+        "exact_head_verified": false,
+        "gate_passed": false,
+        "enforcement_mode": "report-only",
+        "exit_code": 0
+      }
+    },
+    {
+      "case_id": "diff_truncated_explicit_flag",
+      "config_overrides": {
+        "max_files": 40,
+        "max_diff_bytes": 120000
+      },
+      "event_payload": {
+        "action": "opened",
+        "number": 106,
+        "pull_request": {
+          "number": 106,
+          "state": "open",
+          "draft": false,
+          "title": "Compare response marked truncated=true",
+          "body": "GitHub compare API explicitly sets truncated=true.",
+          "author_association": "MEMBER",
+          "changed_files": 1,
+          "additions": 1,
+          "deletions": 0,
+          "user": {
+            "login": "service-maintainer"
+          },
+          "labels": [
+            {
+              "name": "claude-review"
+            }
+          ],
+          "head": {
+            "sha": "6000000000000000000000000000000000000002",
+            "ref": "chore/truncated-flag",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          },
+          "base": {
+            "sha": "6000000000000000000000000000000000000001",
+            "ref": "main",
+            "repo": {
+              "id": 42001,
+              "full_name": "example-org/sample-service",
+              "fork": false
+            }
+          }
+        }
+      },
+      "compare_diff": {
+        "status": "ahead",
+        "truncated": true,
+        "base_commit": {
+          "sha": "6000000000000000000000000000000000000001"
+        },
+        "files": [
+          {
+            "filename": "src/service/m1.py",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0,
+            "changes": 1,
+            "patch": "@@ -0,0 +1,1 @@\n+FLAG_1 = True"
+          }
+        ]
+      },
+      "expected": {
+        "verdict": "FAIL",
+        "reason_code": "DIFF_TRUNCATED",
+        "exact_head_verified": false,
+        "gate_passed": false,
+        "enforcement_mode": "report-only",
+        "exit_code": 0
+      }
+    }
+  ]
+}

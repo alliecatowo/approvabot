@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0",
+  "scenario": "missing-provider",
+  "repository": "example-org/sample-service",
+  "pr_number": 42,
+  "expected_base_sha": "1111000011110000111100001111000011110000",
+  "reviewed_base_sha": "",
+  "live_base_sha": "1111000011110000111100001111000011110000",
+  "expected_head_sha": "aaaa2222aaaa2222aaaa2222aaaa2222aaaa2222",
+  "reviewed_head_sha": "",
+  "live_head_sha": "aaaa2222aaaa2222aaaa2222aaaa2222aaaa2222",
+  "verdict": "FAIL",
+  "reason_code": "PROVIDER_DISABLED",
+  "reason_detail": "Review provider is disabled (provider=none). No model inference occurred, and report-only exit 0 is NOT an approval.",
+  "enforcement_mode": "report-only",
+  "gate_passed": false,
+  "exact_head_verified": false,
+  "provider": "none",
+  "model": "",
+  "reviewer_identity": {
+    "app_slug": "approvabot-sandbox",
+    "bot_login": "approvabot-sandbox[bot]",
+    "trust_zone": "read-only-preview",
+    "non_approval_notice": "Report-only preview. Does not approve or merge pull requests; required human reviews and branch protections remain enforced."
+  },
+  "source_links_base": "https://github.com/example-org/sample-service",
+  "summary": "UNREVIEWED: No review provider is configured (provider=none). No model inference occurred against this pull request. Report-only exit 0 is strictly informational and is NOT an approval.",
+  "deduplicated_count": 0,
+  "findings": [],
+  "blocking_count": 0,
+  "total_findings": 0,
+  "report_sha256": "6ec3614bfba16f1457e5af9dbaeba183c3260e845831f240fa328e0fb6b4c12f"
+}

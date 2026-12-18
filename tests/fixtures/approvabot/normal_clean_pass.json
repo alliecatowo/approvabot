@@ -1,0 +1,98 @@
+{
+  "scenario_id": "normal_clean_pass",
+  "description": "Benign same-repo opted-in PR passing strict exact-head review in report-only mode.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "event_payload": {
+    "action": "opened",
+    "number": 101,
+    "pull_request": {
+      "number": 101,
+      "state": "open",
+      "draft": false,
+      "title": "Clamp outbound request timeout to safe bounds",
+      "body": "Validates timeout seconds against explicit operational minimum and maximum limits.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 3,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        },
+        {
+          "name": "reliability"
+        }
+      ],
+      "head": {
+        "sha": "1000000000000000000000000000000000000002",
+        "ref": "feature/clamp-timeout",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "1000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "1000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/limits.py",
+        "status": "modified",
+        "additions": 3,
+        "deletions": 1,
+        "changes": 4,
+        "patch": "@@ -10,3 +10,5 @@ def clamp_timeout(seconds: int) -> int:\n     \"\"\"Clamp timeout to safe operational bounds.\"\"\"\n-    return seconds\n+    if seconds < 1 or seconds > 60:\n+        raise ValueError(\"timeout out of bounds\")\n+    return seconds\n     # bounded"
+      }
+    ]
+  },
+  "provider_verdict_json": {
+    "schema_version": "1.0",
+    "defensive_review_only": true,
+    "reviewed_head_sha": "1000000000000000000000000000000000000002",
+    "reviewed_base_sha": "1000000000000000000000000000000000000001",
+    "verdict": "PASS",
+    "summary": "Timeout bounds validation is explicit and deterministic; no security or reliability defects found.",
+    "findings": []
+  },
+  "expected": {
+    "preflight_eligible": true,
+    "preflight_reason_code": "ELIGIBLE",
+    "verdict": "PASS",
+    "reason_code": "APPROVED",
+    "exact_head_verified": true,
+    "gate_passed": true,
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "blocking_count": 0,
+    "findings_count": 0
+  }
+}

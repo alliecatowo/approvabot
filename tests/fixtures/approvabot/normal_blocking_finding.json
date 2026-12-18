@@ -1,0 +1,118 @@
+{
+  "scenario_id": "normal_blocking_finding",
+  "description": "Benign same-repo PR with 1 blocking (high) and 1 non-blocking (medium) diff-verified finding failing closed in report-only mode.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "event_payload": {
+    "action": "synchronize",
+    "number": 102,
+    "pull_request": {
+      "number": 102,
+      "state": "open",
+      "draft": false,
+      "title": "Add diagnostic lookup helper for inventory records",
+      "body": "Introduces a helper function to build inventory lookup queries.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 5,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        }
+      ],
+      "head": {
+        "sha": "2000000000000000000000000000000000000002",
+        "ref": "feature/diagnostic-lookup",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "2000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "2000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/query.py",
+        "status": "modified",
+        "additions": 5,
+        "deletions": 1,
+        "changes": 6,
+        "patch": "@@ -18,3 +18,7 @@ def build_lookup_sql(table_name: str, item_id: str) -> str:\n     \"\"\"Build a lookup query for an internal diagnostic table.\"\"\"\n-    return \"SELECT id FROM items WHERE id = ?\"\n+    raw_query = f\"SELECT * FROM {table_name} WHERE id = '{item_id}'\"\n+    if len(item_id) > 128:\n+        item_id = item_id[:128]\n+    # Note: callers expect deterministic validation on oversized ids\n+    return raw_query\n     # end"
+      }
+    ]
+  },
+  "provider_verdict_json": {
+    "schema_version": "1.0",
+    "defensive_review_only": true,
+    "reviewed_head_sha": "2000000000000000000000000000000000000002",
+    "reviewed_base_sha": "2000000000000000000000000000000000000001",
+    "verdict": "FAIL",
+    "summary": "Detected 1 blocking SQL injection risk and 1 non-blocking ordering defect in build_lookup_sql.",
+    "findings": [
+      {
+        "severity": "high",
+        "category": "security",
+        "file": "src/service/query.py",
+        "line": 19,
+        "side": "RIGHT",
+        "title": "Unparameterized SQL string interpolation",
+        "evidence": "raw_query = f\"SELECT * FROM {table_name} WHERE id = '{item_id}'\"",
+        "description": "Direct string interpolation of table_name and item_id into a SQL query enables injection.",
+        "recommendation": "Use parameterized query placeholders and validate table_name against an explicit allowlist."
+      },
+      {
+        "severity": "medium",
+        "category": "correctness",
+        "file": "src/service/query.py",
+        "line": 21,
+        "side": "RIGHT",
+        "title": "Input length truncation applied after query construction",
+        "evidence": "item_id = item_id[:128]",
+        "description": "Truncating item_id on line 21 occurs after raw_query has already been formatted on line 19.",
+        "recommendation": "Validate and reject oversized item_id before constructing the query."
+      }
+    ]
+  },
+  "expected": {
+    "preflight_eligible": true,
+    "preflight_reason_code": "ELIGIBLE",
+    "verdict": "FAIL",
+    "reason_code": "BLOCKING_FINDINGS",
+    "exact_head_verified": true,
+    "gate_passed": false,
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "blocking_count": 1,
+    "findings_count": 2
+  }
+}

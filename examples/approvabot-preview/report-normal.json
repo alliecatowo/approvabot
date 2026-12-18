@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "scenario": "normal",
+  "repository": "example-org/sample-service",
+  "pr_number": 42,
+  "expected_base_sha": "1111000011110000111100001111000011110000",
+  "reviewed_base_sha": "1111000011110000111100001111000011110000",
+  "live_base_sha": "1111000011110000111100001111000011110000",
+  "expected_head_sha": "aaaa2222aaaa2222aaaa2222aaaa2222aaaa2222",
+  "reviewed_head_sha": "aaaa2222aaaa2222aaaa2222aaaa2222aaaa2222",
+  "live_head_sha": "aaaa2222aaaa2222aaaa2222aaaa2222aaaa2222",
+  "verdict": "FAIL",
+  "reason_code": "BLOCKING_FINDINGS",
+  "reason_detail": "2 defensive review findings identified (1 high blocking, 1 medium advisory) on exact verified head commit.",
+  "enforcement_mode": "report-only",
+  "gate_passed": false,
+  "exact_head_verified": true,
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-5-20250929",
+  "reviewer_identity": {
+    "app_slug": "approvabot-sandbox",
+    "bot_login": "approvabot-sandbox[bot]",
+    "trust_zone": "read-only-preview",
+    "non_approval_notice": "Report-only preview. Does not approve or merge pull requests; required human reviews and branch protections remain enforced."
+  },
+  "source_links_base": "https://github.com/example-org/sample-service",
+  "summary": "Report-only defensive review for PR #42 on verified head aaaa2222aaaa found 1 high-severity SQL parameter binding issue and 1 medium-severity outbound timeout omission.",
+  "deduplicated_count": 0,
+  "findings": [
+    {
+      "severity": "high",
+      "category": "security",
+      "file": "src/service/account_lookup.py",
+      "line": 64,
+      "side": "RIGHT",
+      "title": "Interpolated SQL filter in account lookup query",
+      "evidence": "cursor.execute(f\"SELECT id, status FROM accounts WHERE org_slug = '{org_slug}'\")",
+      "description": "Building the SQL WHERE clause with string interpolation allows untrusted org_slug input to alter query semantics or expose cross-tenant account records.",
+      "recommendation": "Pass org_slug as a bound query parameter: cursor.execute(\"SELECT id, status FROM accounts WHERE org_slug = %s\", (org_slug,))."
+    },
+    {
+      "severity": "medium",
+      "category": "reliability",
+      "file": "src/service/webhook_client.py",
+      "line": 118,
+      "side": "RIGHT",
+      "title": "Outbound webhook call omits an explicit socket timeout",
+      "evidence": "response = opener.open(request)  # missing timeout parameter",
+      "description": "Calling opener.open without a bounded timeout can stall review worker threads indefinitely if the remote endpoint stops responding.",
+      "recommendation": "Specify an explicit timeout such as timeout=10 and handle urllib.error.URLError cleanly with bounded retries."
+    }
+  ],
+  "blocking_count": 1,
+  "total_findings": 2,
+  "report_sha256": "c30852abe7fdaeab0058de061cfd5d282c71ebaa113402aa7344ddfc0ca453a6"
+}

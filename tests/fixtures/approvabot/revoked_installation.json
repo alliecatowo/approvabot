@@ -1,0 +1,129 @@
+{
+  "scenario_id": "revoked_installation",
+  "description": "Suspended, revoked, or uninstalled GitHub App installation errors fail closed with GITHUB_API_ERROR in report-only mode.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "event_payload": {
+    "action": "opened",
+    "number": 108,
+    "pull_request": {
+      "number": 108,
+      "state": "open",
+      "draft": false,
+      "title": "Add request correlation identifier header",
+      "body": "Propagates x-request-id into internal diagnostic logs.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 2,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        }
+      ],
+      "head": {
+        "sha": "8000000000000000000000000000000000000002",
+        "ref": "feature/request-id",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "8000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "8000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/context.py",
+        "status": "modified",
+        "additions": 2,
+        "deletions": 1,
+        "changes": 3,
+        "patch": "@@ -3,3 +3,4 @@ def get_request_id(headers: dict) -> str:\n     \"\"\"Extract request correlation identifier.\"\"\"\n-    return \"\"\n+    raw = str(headers.get(\"x-request-id\", \"\")).strip()\n+    return raw[:64]\n     # end"
+      }
+    ]
+  },
+  "provider_verdict_json": {
+    "schema_version": "1.0",
+    "defensive_review_only": true,
+    "reviewed_head_sha": "8000000000000000000000000000000000000002",
+    "reviewed_base_sha": "8000000000000000000000000000000000000001",
+    "verdict": "PASS",
+    "summary": "Header extraction is bounded and defensive.",
+    "findings": []
+  },
+  "revocation_cases": [
+    {
+      "case_id": "direct_github_api_error_revoked",
+      "mode": "direct_error",
+      "error_message": "HTTP 401/403/404 installation suspended or revoked",
+      "stage": "pre_review"
+    },
+    {
+      "case_id": "http_401_token_revoked",
+      "mode": "http_status",
+      "http_status": 401,
+      "http_message": "Bad credentials - installation token revoked",
+      "stage": "pre_review"
+    },
+    {
+      "case_id": "http_403_installation_suspended",
+      "mode": "http_status",
+      "http_status": 403,
+      "http_message": "Resource not accessible by integration - installation suspended",
+      "stage": "pre_review"
+    },
+    {
+      "case_id": "http_404_app_uninstalled",
+      "mode": "http_status",
+      "http_status": 404,
+      "http_message": "Not Found - installation uninstalled",
+      "stage": "pre_review"
+    },
+    {
+      "case_id": "http_403_revoked_mid_review",
+      "mode": "http_status",
+      "http_status": 403,
+      "http_message": "Installation suspended during review",
+      "stage": "post_review"
+    }
+  ],
+  "expected": {
+    "preflight_eligible": true,
+    "verdict": "FAIL",
+    "reason_code": "GITHUB_API_ERROR",
+    "exact_head_verified": false,
+    "gate_passed": false,
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "visibly_unreviewed": true
+  }
+}

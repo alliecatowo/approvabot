@@ -1,0 +1,134 @@
+{
+  "scenario_id": "empty_diff",
+  "description": "Empty diff scenarios (base_sha == head_sha and distinct SHAs with zero changed files) fail closed with EMPTY_DIFF in report-only mode.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "same_sha_case": {
+    "case_id": "same_base_and_head_sha",
+    "event_payload": {
+      "action": "synchronize",
+      "number": 105,
+      "pull_request": {
+        "number": 105,
+        "state": "open",
+        "draft": false,
+        "title": "Empty branch synchronization check",
+        "body": "Head commit matches base commit with zero diff.",
+        "author_association": "MEMBER",
+        "changed_files": 0,
+        "additions": 0,
+        "deletions": 0,
+        "user": {
+          "login": "service-maintainer"
+        },
+        "labels": [
+          {
+            "name": "claude-review"
+          }
+        ],
+        "head": {
+          "sha": "5000000000000000000000000000000000000001",
+          "ref": "chore/empty-sync",
+          "repo": {
+            "id": 42001,
+            "full_name": "example-org/sample-service",
+            "fork": false
+          }
+        },
+        "base": {
+          "sha": "5000000000000000000000000000000000000001",
+          "ref": "main",
+          "repo": {
+            "id": 42001,
+            "full_name": "example-org/sample-service",
+            "fork": false
+          }
+        }
+      }
+    },
+    "expected": {
+      "preflight_eligible": false,
+      "preflight_reason_code": "EMPTY_DIFF",
+      "verdict": "FAIL",
+      "reason_code": "EMPTY_DIFF",
+      "exact_head_verified": false,
+      "gate_passed": false,
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "comment_payload_empty": true
+    }
+  },
+  "zero_files_compare_case": {
+    "case_id": "distinct_shas_zero_files_compare",
+    "event_payload": {
+      "action": "synchronize",
+      "number": 105,
+      "pull_request": {
+        "number": 105,
+        "state": "open",
+        "draft": false,
+        "title": "Empty commit without file changes",
+        "body": "Distinct head commit whose compare diff contains zero changed files.",
+        "author_association": "MEMBER",
+        "changed_files": null,
+        "additions": null,
+        "deletions": null,
+        "user": {
+          "login": "service-maintainer"
+        },
+        "labels": [
+          {
+            "name": "claude-review"
+          }
+        ],
+        "head": {
+          "sha": "5000000000000000000000000000000000000002",
+          "ref": "chore/empty-commit",
+          "repo": {
+            "id": 42001,
+            "full_name": "example-org/sample-service",
+            "fork": false
+          }
+        },
+        "base": {
+          "sha": "5000000000000000000000000000000000000001",
+          "ref": "main",
+          "repo": {
+            "id": 42001,
+            "full_name": "example-org/sample-service",
+            "fork": false
+          }
+        }
+      }
+    },
+    "compare_diff": {
+      "status": "ahead",
+      "base_commit": {
+        "sha": "5000000000000000000000000000000000000001"
+      },
+      "files": []
+    },
+    "expected": {
+      "preflight_eligible": true,
+      "preflight_reason_code": "ELIGIBLE",
+      "verdict": "FAIL",
+      "reason_code": "EMPTY_DIFF",
+      "exact_head_verified": false,
+      "gate_passed": false,
+      "enforcement_mode": "report-only",
+      "exit_code": 0,
+      "comment_payload_empty": false
+    }
+  }
+}
