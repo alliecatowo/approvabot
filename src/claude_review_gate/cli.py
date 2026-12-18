@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import sys
+from http.client import HTTPException
 from pathlib import Path
 from typing import Sequence
 
@@ -29,6 +30,7 @@ from .runner import (
     run_review,
     write_github_output,
 )
+from .runner import fail_review
 
 
 def _parse_bool(raw: str, *, default: bool = False) -> bool:
@@ -118,14 +120,26 @@ def _cmd_review() -> int:
     expected_base_sha = event_ctx.base_sha
 
     client = GitHubReadOnlyClient(token=github_token, api_url=github_api_url)
-    verdict = run_review(
-        event_name=event_name,
-        repository=repository,
-        event_payload=payload,
-        config=config,
-        github_client=client,
-        anthropic_api_key=anthropic_api_key,
-    )
+    try:
+        verdict = run_review(
+            event_name=event_name,
+            repository=repository,
+            event_payload=payload,
+            config=config,
+            github_client=client,
+            anthropic_api_key=anthropic_api_key,
+        )
+    except HTTPException as exc:
+        # Backstop: the GitHub and provider transports already map interrupted responses
+        # (e.g. IncompleteRead) to their own reason codes. If one still escapes, emit a
+        # structured FAIL verdict (origin-neutral code) instead of an output-less exit 1.
+        # Like every other FAIL verdict this exits 0; the gate job enforces per mode.
+        verdict = fail_review(
+            reason_code="HTTP_RESPONSE_INTERRUPTED",
+            reason_detail=f"HTTP response interrupted ({type(exc).__name__})",
+            ctx=event_ctx,
+            config=config,
+        )
 
     reviewed_base_sha = verdict.base_sha if verdict.exact_head_verified else ""
     comment_payload_b64 = build_review_comment_payload_b64(

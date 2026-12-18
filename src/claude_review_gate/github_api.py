@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from typing import Any, Callable
 
 from .diff import parse_and_verify_file_patch
@@ -56,8 +57,9 @@ class GitHubReadOnlyClient:
             status, body = self._opener(req, self._timeout_seconds)
         except urllib.error.HTTPError as exc:
             raise GitHubAPIError(f"GitHub GET {path} failed with HTTP {exc.code}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise GitHubAPIError(f"GitHub GET {path} failed: {exc}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, HTTPException) as exc:
+            # HTTPException covers interrupted bodies (e.g. IncompleteRead from resp.read()).
+            raise GitHubAPIError(f"GitHub GET {path} failed: {type(exc).__name__}: {exc}") from exc
 
         if status < 200 or status >= 300:
             raise GitHubAPIError(f"GitHub GET {path} returned unexpected HTTP {status}")

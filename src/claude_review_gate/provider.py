@@ -6,6 +6,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -254,7 +255,8 @@ class AnthropicProvider:
                 provider_name=self.name,
                 model=model,
             )
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, HTTPException) as exc:
+            # HTTPException covers interrupted bodies (e.g. IncompleteRead from resp.read()).
             return ProviderResponse(
                 ok=False,
                 raw_text="",

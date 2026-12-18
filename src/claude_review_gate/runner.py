@@ -129,6 +129,10 @@ def _fail_review(
     )
 
 
+# Public alias for callers (e.g. the CLI) that must emit a structured fail-closed verdict.
+fail_review = _fail_review
+
+
 def run_review(
     *,
     event_name: str,
