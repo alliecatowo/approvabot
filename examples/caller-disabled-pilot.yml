@@ -14,7 +14,7 @@ jobs:
   advisory:
     name: Disabled advisory
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft }}
-    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@0ba96ddeb96497b0173a4826b8aea5e8b2fac3e9
+    uses: alliecatowo/claude-review-gate/.github/workflows/claude-review-gate.yml@419cb0a2964fe698097e10359266df829177c9b7
     permissions:
       contents: read # Matches the reusable workflow permission ceiling.
       pull-requests: read # Read live PR metadata.
