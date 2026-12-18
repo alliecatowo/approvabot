@@ -48,6 +48,12 @@ _ALLOW_UPDATE_COMMENT_RE = re.compile(
 )
 
 
+_PERMISSION_HINT = (
+    " (hint: the publishing job needs `pull-requests: write` permission "
+    "(or `issues: write`) and a valid GITHUB_TOKEN)"
+)
+
+
 class GitHubCommentError(RuntimeError):
     """Raised when a comment publisher API call fails or violates endpoint allowlists."""
 
@@ -117,7 +123,10 @@ class GitHubCommentClient:
         try:
             status, body = self._opener(req, self._timeout_seconds)
         except urllib.error.HTTPError as exc:
-            raise GitHubCommentError(f"GitHub {method} {path} failed with HTTP {exc.code}") from exc
+            hint = _PERMISSION_HINT if exc.code in (401, 403, 404) else ""
+            raise GitHubCommentError(
+                f"GitHub {method} {path} failed with HTTP {exc.code}{hint}"
+            ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise GitHubCommentError(f"GitHub {method} {path} failed: {exc}") from exc
 

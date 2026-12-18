@@ -436,6 +436,37 @@ class TestCommentPublisher(unittest.TestCase):
             curr = next(c for c in opener.existing_comments if c["id"] == untargeted_id)["body"]
             self.assertEqual(curr, orig, f"Comment #{untargeted_id} should never have been modified")
 
+    def test_http_auth_errors_add_fixed_permission_hint(self) -> None:
+        import io
+        import urllib.error
+
+        for code in (401, 403, 404):
+            def opener(req, timeout, code=code):
+                raise urllib.error.HTTPError(
+                    req.full_url, code, "secret-body ghs_dummy", {}, io.BytesIO(b"secret-body")
+                )
+
+            client = GitHubCommentClient("ghs_dummy", opener=opener)
+            with self.assertRaises(GitHubCommentError) as ctx:
+                client._request_json("POST", "/repos/acme/widget/issues/42/comments", payload={})
+            msg = str(ctx.exception)
+            self.assertIn(f"HTTP {code}", msg)
+            self.assertIn("pull-requests: write", msg)
+            self.assertNotIn("ghs_dummy", msg)
+            self.assertNotIn("secret-body", msg)
+
+    def test_http_500_has_no_permission_hint(self) -> None:
+        import io
+        import urllib.error
+
+        def opener(req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 500, "x", {}, io.BytesIO(b""))
+
+        client = GitHubCommentClient("ghs_dummy", opener=opener)
+        with self.assertRaises(GitHubCommentError) as ctx:
+            client._request_json("POST", "/repos/acme/widget/issues/42/comments", payload={})
+        self.assertNotIn("pull-requests: write", str(ctx.exception))
+
     def test_comment_client_physically_blocks_approve_merge_and_graphql(self) -> None:
         client = GitHubCommentClient("ghs_dummy", opener=lambda r, t: (200, b"{}"))
         forbidden_calls = [

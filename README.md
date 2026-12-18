@@ -143,6 +143,7 @@ Pin callers strictly to an **immutable 40-character commit SHA** of `alliecatowo
    - Keep your repository's own CI workflow and require its checks separately. This caller adds only the unconditional read-only `claude-review` job (`mode: 'enforce'`, `opt_in_mode: 'always-same-repo'`).
 3. **Optional deduplicated summary comment (privilege-separated):** [examples/caller-with-optional-comment.yml](examples/caller-with-optional-comment.yml)
    - Keeps `claude-review` strictly read-only (`claude-review-comment-preview / report`) and calls `claude-review-comment.yml` in a separate downstream job with zero provider secrets, `contents: read` for pinned engine resolution, and `pull-requests: write` for comments.
+   - If publishing fails with HTTP 401, 403 or 404, the error detail now says to grant the publishing job `pull-requests: write` (or `issues: write`). The step still exits 0, so check its log.
 
 ### Verify One Consumer Before Enforcement
 
