@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -620,6 +621,41 @@ class TestRunnerAndProviders(unittest.TestCase):
         self.assertFalse(err_res.ok)
         self.assertEqual(err_res.reason_code, "PROVIDER_ERROR")
 
+    def test_anthropic_provider_rejects_bad_endpoint_transport_and_json_errors(self) -> None:
+        request = ReviewRequest(
+            system_prompt="sys",
+            user_prompt="usr",
+            expected_head_sha="a" * 40,
+            model=VALID_MODEL,
+        )
+
+        for bad_endpoint in ("http://api.anthropic.com/v1/messages", "https://example.com/v1/messages"):
+            with self.subTest(endpoint=bad_endpoint), self.assertRaises(ValueError):
+                AnthropicProvider(api_key="sk-ant-offline-test", endpoint=bad_endpoint)
+
+        for exc in (TimeoutError("timed out"), urllib.error.URLError("dns error")):
+            with self.subTest(exc=type(exc).__name__):
+                res = AnthropicProvider(
+                    api_key="sk-ant-offline-test",
+                    opener=mock.Mock(side_effect=exc),
+                ).review(request)
+                self.assertFalse(res.ok)
+                self.assertEqual(res.reason_code, "PROVIDER_ERROR")
+
+        for status, raw_body in (
+            (500, b"{}"),
+            (200, b"\xff"),
+            (200, b"{bad"),
+            (200, b"[]"),
+        ):
+            with self.subTest(status=status, raw_body=raw_body):
+                res = AnthropicProvider(
+                    api_key="sk-ant-offline-test",
+                    opener=mock.Mock(return_value=(status, raw_body)),
+                ).review(request)
+                self.assertFalse(res.ok)
+                self.assertEqual(res.reason_code, "PROVIDER_ERROR")
+
     def test_github_client_rejects_non_https_and_invalid_repo(self) -> None:
         with self.assertRaises(GitHubAPIError):
             GitHubReadOnlyClient("tok", api_url="http://api.github.com")
@@ -760,7 +796,7 @@ class TestRunnerAndProviders(unittest.TestCase):
                 "PYTHONPATH": str(tmp_path),
             }
             proc = subprocess.run(
-                ["python3", "-I", str(script_path)],
+                [sys.executable, "-I", str(script_path)],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -771,7 +807,7 @@ class TestRunnerAndProviders(unittest.TestCase):
             # Tampered digest must fail closed with non-zero exit.
             bad_env = {**env, "EXPECTED_ENGINE_DIGEST": "f" * 64}
             bad_proc = subprocess.run(
-                ["python3", "-I", str(script_path)],
+                [sys.executable, "-I", str(script_path)],
                 env=bad_env,
                 capture_output=True,
                 text=True,

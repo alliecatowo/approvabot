@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from textwrap import dedent
 from unittest import mock
 
 from claude_review_gate.cli import main as cli_main
@@ -34,6 +36,9 @@ COMMENT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "claude-review-comment.
 SMOKE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "consumer-smoke.yml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "policy-tests.yml"
 ENGINE_ACTION = REPO_ROOT / ".github" / "actions" / "engine" / "action.yml"
+APPROVABOT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "approvabot-pr.yml"
+APPROVABOT_DIR = REPO_ROOT / ".github" / "approvabot"
+PYPROJECT = REPO_ROOT / "pyproject.toml"
 EXAMPLE_REPORT_ONLY = REPO_ROOT / "examples" / "caller-report-only.yml"
 EXAMPLE_DISABLED_PILOT = REPO_ROOT / "examples" / "caller-disabled-pilot.yml"
 EXAMPLE_ENFORCED = REPO_ROOT / "examples" / "caller-enforced-gate.yml"
@@ -98,6 +103,22 @@ def _non_comment_text(path: Path) -> str:
     return "\n".join(
         line for line in path.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")
     )
+
+
+def _has_full_git_history() -> bool:
+    """Return True when REPO_ROOT is a non-shallow git checkout (including worktrees)."""
+    git_entry = REPO_ROOT / ".git"
+    if not git_entry.exists():
+        return False
+    proc = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode == 0:
+        return proc.stdout.strip().lower() == "false"
+    return not (git_entry / "shallow").exists()
 
 
 class TestWorkflowSecurityAudit(unittest.TestCase):
@@ -217,8 +238,7 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         self.assertEqual(smoke["with"]["mode"], "report-only")
         self.assertEqual(smoke["with"]["provider"], "none")
         self.assertNotIn("secrets", smoke)
-        git_dir = REPO_ROOT / ".git"
-        if git_dir.exists() and not (git_dir / "shallow").exists():
+        if _has_full_git_history():
             sha = pins.pop()
             anc = subprocess.run(
                 ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
@@ -237,13 +257,15 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                     cwd=REPO_ROOT,
                 )
                 self.assertEqual(pinned, path.read_bytes(), f"Refresh the consumer pin for {path.name}")
+        elif os.environ.get("GITHUB_ACTIONS") == "true":
+            self.fail("CI must run on a full (non-shallow) checkout to verify workflow pins")
 
-            # Verify consumer smoke validates both head and base SHAs against the PR event.
-            smoke_verify_env = _load_yaml(SMOKE_WORKFLOW)["jobs"]["verify"]["steps"][0]["env"]
-            self.assertEqual(smoke_verify_env["EXPECTED"], "${{ github.event.pull_request.head.sha }}")
-            self.assertEqual(smoke_verify_env["ACTUAL"], "${{ needs.report.outputs.expected_head_sha }}")
-            self.assertEqual(smoke_verify_env["EXPECTED_BASE"], "${{ github.event.pull_request.base.sha }}")
-            self.assertEqual(smoke_verify_env["ACTUAL_BASE"], "${{ needs.report.outputs.expected_base_sha }}")
+        # Verify consumer smoke validates both head and base SHAs against the PR event.
+        smoke_verify_env = _load_yaml(SMOKE_WORKFLOW)["jobs"]["verify"]["steps"][0]["env"]
+        self.assertEqual(smoke_verify_env["EXPECTED"], "${{ github.event.pull_request.head.sha }}")
+        self.assertEqual(smoke_verify_env["ACTUAL"], "${{ needs.report.outputs.expected_head_sha }}")
+        self.assertEqual(smoke_verify_env["EXPECTED_BASE"], "${{ github.event.pull_request.base.sha }}")
+        self.assertEqual(smoke_verify_env["ACTUAL_BASE"], "${{ needs.report.outputs.expected_base_sha }}")
 
     def test_disabled_pilot_uses_no_provider_credentials_or_write_permissions(self) -> None:
         jobs = _load_yaml(EXAMPLE_DISABLED_PILOT)["jobs"]
@@ -313,8 +335,7 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         engine_sha = next(iter(pinned_shas))
 
         # Verify against git history when full history is present (non-shallow checkout).
-        git_dir = REPO_ROOT / ".git"
-        if git_dir.exists() and not (git_dir / "shallow").exists():
+        if _has_full_git_history():
             cat_proc = subprocess.run(
                 ["git", "cat-file", "-t", engine_sha],
                 cwd=REPO_ROOT,
@@ -361,6 +382,8 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
                 "",
                 f"Engine files changed since pinned commit {engine_sha}: {diff_proc.stdout}",
             )
+        elif os.environ.get("GITHUB_ACTIONS") == "true":
+            self.fail("CI must run on a full (non-shallow) checkout to verify engine SHA history")
 
     def test_reusable_workflow_defaults_explicit_model_and_secret_isolation(self) -> None:
         wf = _load_yaml(REUSABLE_WORKFLOW)
@@ -452,6 +475,161 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         contexts = {item["context"] for item in checks_params["required_status_checks"]}
         self.assertIn("ci", contexts)
         self.assertIn("claude-review / gate", contexts)
+
+    def test_policy_tests_keeps_single_job_contract_trusted_by_approvabot(self) -> None:
+        ci = _load_yaml(CI_WORKFLOW)
+        ci_on = ci.get("on") or ci.get("true") or ci.get(True)
+        self.assertEqual(ci_on["push"]["branches"], ["main"])
+        self.assertTrue(
+            {"opened", "synchronize", "reopened", "ready_for_review"} <= set(ci_on["pull_request"]["types"])
+        )
+        self.assertEqual(
+            ci["concurrency"]["cancel-in-progress"],
+            "${{ github.event_name == 'pull_request' }}",
+        )
+        # ApprovaBot rejects any policy-tests run unless it has exactly one job named policy-tests.
+        self.assertEqual(list(ci["jobs"]), ["policy-tests"])
+        job = ci["jobs"]["policy-tests"]
+        self.assertEqual(job["name"], "policy-tests")
+        self.assertNotIn("strategy", job, "A matrix would rename/multiply jobs and silently disable ApprovaBot")
+        review_src = (APPROVABOT_DIR / "review.py").read_text(encoding="utf-8")
+        self.assertIn("jobs['total_count'] != 1", review_src)
+        self.assertIn("job['name'] != 'policy-tests'", review_src)
+        approvabot = _load_yaml(APPROVABOT_WORKFLOW)
+        on_block = approvabot.get("on") or approvabot.get("true") or approvabot.get(True)
+        self.assertEqual(on_block["workflow_run"]["workflows"], [ci["name"]])
+
+    def test_policy_tests_enforce_approvabot_tests_against_same_pinned_engine(self) -> None:
+        steps = _load_yaml(CI_WORKFLOW)["jobs"]["policy-tests"]["steps"]
+        self.assertEqual(steps[0]["with"].get("fetch-depth"), 0)
+        runs = [str(step.get("run") or "") for step in steps]
+        tests_idx = [i for i, r in enumerate(runs) if "python3 -B -m unittest discover -s tests" in r]
+        self.assertEqual(len(tests_idx), 1, "policy-tests must run tests/ exactly once with -B")
+
+        report_steps = _load_yaml(APPROVABOT_WORKFLOW)["jobs"]["report"]["steps"]
+        prod_engine = [s for s in report_steps if s.get("with", {}).get("path") == "engine"]
+        self.assertEqual(len(prod_engine), 1)
+        prod_with = prod_engine[0]["with"]
+
+        engine_idx = [
+            i for i, s in enumerate(steps)
+            if str(s.get("uses", "")).startswith("actions/checkout@") and s.get("with", {}).get("path") == "engine"
+        ]
+        self.assertEqual(len(engine_idx), 1, "policy-tests must check out the ApprovaBot engine exactly once")
+        self.assertLess(tests_idx[0], engine_idx[0])
+        ci_with = steps[engine_idx[0]]["with"]
+        for key in ("repository", "ref", "path", "sparse-checkout"):
+            self.assertTrue(prod_with.get(key), f"approvabot-pr.yml engine checkout must set {key!r}")
+            self.assertEqual(
+                str(ci_with.get(key)), str(prod_with.get(key)),
+                f"policy-tests engine checkout {key!r} must match approvabot-pr.yml",
+            )
+        self.assertRegex(str(ci_with["ref"]), r"^[0-9a-f]{40}$")
+
+        adapter_idx = [i for i, r in enumerate(runs) if "-m unittest discover -s .github/approvabot" in r]
+        self.assertEqual(len(adapter_idx), 1, "policy-tests must run the ApprovaBot tests exactly once")
+        self.assertGreater(adapter_idx[0], engine_idx[0])
+        adapter_step = steps[adapter_idx[0]]
+        self.assertIn("python3 -I -B ", runs[adapter_idx[0]], "Adapter tests must not import local src or write bytecode")
+        self.assertNotIn("PYTHONPATH", adapter_step.get("env", {}))
+        # Adapter failures must fail the required check; only cancellation may skip these steps.
+        for step in (steps[engine_idx[0]], adapter_step):
+            self.assertNotIn("continue-on-error", step)
+            self.assertIn(step.get("if", "${{ !cancelled() }}"), ("${{ !cancelled() }}", "always()"))
+
+        test_files = {p.name for p in APPROVABOT_DIR.glob("test_*.py")}
+        self.assertTrue({"test_review.py", "test_publish.py"} <= test_files)
+
+    def test_engine_and_tests_parse_at_declared_python_floor(self) -> None:
+        match = re.search(
+            r'^requires-python\s*=\s*">=(\d+)\.(\d+)"\s*$',
+            PYPROJECT.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(match, "pyproject.toml must declare a requires-python floor")
+        assert match is not None
+        floor = (int(match.group(1)), int(match.group(2)))
+        sources: list[tuple[str, str]] = [
+            (str(p), p.read_text(encoding="utf-8"))
+            for p in sorted((REPO_ROOT / "src" / "claude_review_gate").glob("*.py"))
+            + sorted((REPO_ROOT / "tests").glob("*.py"))
+            + sorted(APPROVABOT_DIR.glob("*.py"))
+        ]
+        action_match = re.search(
+            r"python3 -I - <<'PY'\n(.*?)\n        PY",
+            ENGINE_ACTION.read_text(encoding="utf-8"),
+            re.DOTALL,
+        )
+        self.assertIsNotNone(action_match)
+        assert action_match is not None
+        sources.append((f"{ENGINE_ACTION}:bootstrap", dedent(action_match.group(1))))
+        pub_run = _load_yaml(APPROVABOT_WORKFLOW)["jobs"]["publish"]["steps"][0]["run"]
+        sources.append((f"{APPROVABOT_WORKFLOW}:publish", pub_run))
+
+        self.assertGreater(len(sources), 15)
+        for label, code in sources:
+            with self.subTest(source=label):
+                tree = ast.parse(code, filename=label, feature_version=floor)
+                if floor < (3, 11):
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.Attribute):
+                            self.assertNotIn(
+                                node.attr,
+                                {"enterContext", "add_note"},
+                                f"Python 3.11+ attribute {node.attr!r} used in {label}",
+                            )
+                        elif isinstance(node, ast.Import):
+                            for alias in node.names:
+                                self.assertNotEqual(
+                                    alias.name,
+                                    "tomllib",
+                                    f"Python 3.11+ module {alias.name!r} used in {label}",
+                                )
+                        elif isinstance(node, ast.ImportFrom):
+                            mod = node.module or ""
+                            imported = {alias.name for alias in node.names}
+                            self.assertNotEqual(mod, "tomllib", f"Python 3.11+ module 'tomllib' used in {label}")
+                            if mod == "enum":
+                                self.assertNotIn("StrEnum", imported)
+                            elif mod == "datetime":
+                                self.assertNotIn("UTC", imported)
+                            elif mod == "typing":
+                                self.assertTrue({"Self", "Never", "assert_never"}.isdisjoint(imported))
+                            elif mod == "itertools":
+                                self.assertNotIn("batched", imported)
+
+    def test_approvabot_workflow_static_security_invariants(self) -> None:
+        data = _load_yaml(APPROVABOT_WORKFLOW)
+        self.assertIsInstance(data, dict)
+        self.assertEqual(data.get("permissions"), {})
+        text = _non_comment_text(APPROVABOT_WORKFLOW)
+        for token in (
+            "pull_request_target",
+            "secrets: inherit",
+            "gh pr merge",
+            "enablePullRequestAutoMerge",
+            "write-all",
+        ):
+            self.assertNotIn(token, text, f"Forbidden token {token!r} found in approvabot-pr.yml")
+
+        for job_name, job in data.get("jobs", {}).items():
+            perms = job.get("permissions")
+            self.assertIsInstance(perms, dict, f"approvabot-pr.yml job {job_name!r} must declare permissions")
+            for step in job.get("steps", []):
+                uses = step.get("uses")
+                if uses:
+                    self.assertTrue(
+                        SHA_PINNED_RE.fullmatch(uses),
+                        f"approvabot-pr.yml job {job_name!r} step uses unpinned ref {uses!r}",
+                    )
+                    if uses.startswith("actions/checkout@"):
+                        self.assertIs(step.get("with", {}).get("persist-credentials"), False)
+                run_cmd = step.get("run")
+                if isinstance(run_cmd, str):
+                    self.assertIsNone(
+                        INLINE_EXPR_RE.search(run_cmd),
+                        f"approvabot-pr.yml job {job_name!r} has unsafe ${{{{ }}}} inside run:",
+                    )
 
     def test_jactionlint_validates_all_workflows_action_and_examples_when_available(self) -> None:
         jactionlint_bin = shutil.which("jactionlint")

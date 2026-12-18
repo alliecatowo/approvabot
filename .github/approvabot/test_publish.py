@@ -15,7 +15,9 @@ SCRIPT = dedent(WORKFLOW.read_text().split("        run: |\n")[-1])
 
 class TestPublisher(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("socket.socket", side_effect=AssertionError("No network")))
+        sock_patch = patch("socket.socket", side_effect=AssertionError("No network"))
+        sock_patch.start()
+        self.addCleanup(sock_patch.stop)
         self.script = {"__name__": "test"}
         exec(compile(SCRIPT, "<publisher>", "exec"), self.script)
         self.script["api"] = self.api
@@ -53,9 +55,21 @@ class TestPublisher(unittest.TestCase):
                 self.assertEqual(wire["api"]("/pulls/9/reviews", {"event": "COMMENT"}),
                                  {"state": "COMMENTED"})
                 self.assertEqual(connect.return_value.request.call_args.args[0], "POST")
+                self.assertEqual(
+                    connect.return_value.request.call_args.args[1],
+                    "/repos/alliecatowo/claude-review-gate/pulls/9/reviews",
+                )
                 response.status = 403
                 with self.assertRaises(ValueError):
                     wire["api"]("/pulls/9/reviews", {"event": "COMMENT"})
+                response.status = 200
+                response.getheader.return_value = '<https://api.github.com/next>; rel="next"'
+                with self.assertRaises(ValueError):
+                    wire["api"]("/pulls/9/reviews?per_page=100")
+                response.getheader.return_value = None
+                response.read.return_value = b"x" * 2097153
+                with self.assertRaises(ValueError):
+                    wire["api"]("/pulls/9/reviews?per_page=100")
 
     def test_exact_clean_and_idempotent(self):
         self.script["publish"](self.env)
