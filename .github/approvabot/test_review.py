@@ -1,10 +1,13 @@
-"""Run from repo root after the two pinned checkouts: python3 -B .github/approvabot/test_review.py"""
+"""Offline ApprovaBot review tests. Run from repo root: python3 -I -B -S -m unittest discover -s .github/approvabot -v"""
 
 from copy import deepcopy
 import base64
+import hashlib
 import json
 from pathlib import Path
 import socket
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -40,7 +43,14 @@ SIGNAL = dict(id=10, workflow_id=11, path=".github/workflows/policy-tests.yml", 
 class TestReview(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        review.verify_engine(Path("engine/src/claude_review_gate"))
+        repo_root = Path(__file__).resolve().parents[2]
+        pinned_engine = repo_root / "engine" / "src" / "claude_review_gate"
+        if pinned_engine.exists() or pinned_engine.is_symlink():
+            review.verify_engine(pinned_engine)
+            return
+        local_src = str(repo_root / "src")
+        if local_src not in sys.path:
+            sys.path.insert(0, local_src)
 
     def setUp(self):
         self.enterContext(patch.object(socket, "socket", side_effect=AssertionError("No network")))
@@ -195,6 +205,30 @@ class TestReview(unittest.TestCase):
         self.diff["files"][0]["patch"] += "x" * review.MAX_PATCH_BYTES
         self.assertRaises(ValueError, review.review, ENV)
         self.assertEqual(self.messages, 0)
+
+    def test_verify_engine_checks_digest_and_rejects_tampering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp).resolve() / "src" / "claude_review_gate"
+            pkg.mkdir(parents=True)
+            init_py = pkg / "__init__.py"
+            init_py.write_text("# engine\n", encoding="utf-8")
+            data = init_py.read_bytes()
+            digest = hashlib.sha256()
+            digest.update(b"__init__.py\0" + str(len(data)).encode() + b"\0" + data)
+
+            with patch.object(review, "DIGEST", digest.hexdigest()), patch.object(sys, "path", list(sys.path)):
+                review.verify_engine(pkg)
+                self.assertEqual(sys.path[0], str(pkg.parent.resolve()))
+
+            with self.assertRaises(ValueError):
+                review.verify_engine(pkg)
+
+            with self.assertRaises(ValueError):
+                review.verify_engine(Path(tmp).resolve() / "missing")
+
+            (pkg / "link.py").symlink_to(init_py)
+            with patch.object(review, "DIGEST", digest.hexdigest()), self.assertRaises(ValueError):
+                review.verify_engine(pkg)
 
 
 if __name__ == "__main__":

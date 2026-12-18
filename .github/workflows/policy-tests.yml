@@ -37,3 +37,8 @@ jobs:
           PYTHONPATH: src
         run: |
           python3 -m unittest discover -s tests -v
+
+      - name: Run offline ApprovaBot adapter tests
+        shell: bash
+        run: |
+          python3 -I -B -S -m unittest discover -s .github/approvabot -v

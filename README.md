@@ -153,15 +153,18 @@ Keep automated code review **strictly decoupled** from approvals and merge execu
 
 ## Offline Verification & Release-Pin Maintenance
 
-Run the full offline unit, diff-truncation, evidence, comment-publisher, workflow-path, and static-security test suite locally (zero live provider calls, zero secrets):
+Run the full offline unit, diff-truncation, evidence, comment-publisher, workflow-path, static-security, and ApprovaBot adapter test suites locally (zero live provider calls, zero secrets):
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
+python3 -I -B -S -m unittest discover -s .github/approvabot -v
 actionlint .github/workflows/*.yml examples/*.yml
 jactionlint --strict-exit
 jactionlint --profile correctness --strict-exit
 zizmor --offline --pedantic .github/workflows/ .github/actions/
 ```
+
+Run both test commands from the repository root (mirroring [`.github/workflows/policy-tests.yml`](.github/workflows/policy-tests.yml)); the ApprovaBot adapter suite uses `-I -B -S` to match [`.github/workflows/approvabot-pr.yml`](.github/workflows/approvabot-pr.yml) and resolves `src/` automatically when no pinned `engine/` checkout is present.
 
 ### Maintaining the Immutable Engine & Workflow Pins
 
@@ -174,6 +177,6 @@ Because `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude
    PYTHONPATH=src python3 -m claude_review_gate.cli engine-digest
    ```
 3. Update `@<ENGINE_SHA>`, `expected_engine_sha`, and `expected_engine_digest` in `.github/workflows/claude-review-gate.yml` and `.github/workflows/claude-review-comment.yml`, and commit both workflows together.
-4. Pin [`.github/workflows/consumer-smoke.yml`](.github/workflows/consumer-smoke.yml) and `examples/caller-*.yml` to that workflow commit SHA, commit, and run `PYTHONPATH=src python3 -m unittest discover -s tests -v` in a full (non-shallow) checkout to verify both pins, ancestor reachability, and the package digest.
+4. Pin [`.github/workflows/consumer-smoke.yml`](.github/workflows/consumer-smoke.yml) and `examples/caller-*.yml` to that workflow commit SHA, commit, and run `PYTHONPATH=src python3 -m unittest discover -s tests -v` and `python3 -I -B -S -m unittest discover -s .github/approvabot -v` in a full (non-shallow) checkout to verify both pins, ancestor reachability, the package digest, and the ApprovaBot adapter tests.
 
 Preflight, gate, and optional publishing request `contents: read` solely to resolve the pinned private engine action; none checks out caller code or receives provider credentials.

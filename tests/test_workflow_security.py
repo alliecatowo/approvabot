@@ -434,6 +434,75 @@ class TestWorkflowSecurityAudit(unittest.TestCase):
         self.assertIn("ci", contexts)
         self.assertIn("claude-review / gate", contexts)
 
+    def test_policy_tests_workflow_and_readme_cover_approvabot_suite(self) -> None:
+        ci_wf = _load_yaml(CI_WORKFLOW)
+        jobs = ci_wf.get("jobs", {})
+        self.assertEqual(
+            list(jobs.keys()),
+            ["policy-tests"],
+            "policy-tests.yml must keep a single policy-tests job for ApprovaBot check_signal",
+        )
+        job = jobs["policy-tests"]
+        self.assertEqual(job.get("name"), "policy-tests")
+
+        core_cmd = "python3 -m unittest discover -s tests -v"
+        approvabot_cmd = "python3 -I -B -S -m unittest discover -s .github/approvabot -v"
+
+        def _active_lines(step: dict) -> list[str]:
+            run = step.get("run")
+            if not isinstance(run, str):
+                return []
+            return [
+                line.strip()
+                for line in run.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+
+        steps = job.get("steps", [])
+        core_steps = [step for step in steps if core_cmd in _active_lines(step)]
+        approvabot_steps = [step for step in steps if approvabot_cmd in _active_lines(step)]
+
+        self.assertEqual(
+            len(core_steps),
+            1,
+            "policy-tests.yml must run the core unittest suite as an active command",
+        )
+        self.assertEqual(
+            len(approvabot_steps),
+            1,
+            "policy-tests.yml must run the ApprovaBot adapter unittest suite as an active command",
+        )
+
+        for label, step in (("core", core_steps[0]), ("approvabot", approvabot_steps[0])):
+            self.assertEqual(step.get("shell"), "bash", f"{label} test step must use shell: bash")
+            self.assertFalse(
+                step.get("continue-on-error", False),
+                f"{label} test step must fail CI on test failures",
+            )
+            self.assertNotIn("if", step, f"{label} test step must run unconditionally")
+
+        self.assertEqual(
+            (core_steps[0].get("env") or {}).get("PYTHONPATH"),
+            "src",
+            "core test step must set PYTHONPATH=src",
+        )
+        self.assertNotIn(
+            "PYTHONPATH",
+            approvabot_steps[0].get("env") or {},
+            "ApprovaBot test step must stay isolated without PYTHONPATH",
+        )
+
+        approvabot_dir = REPO_ROOT / ".github" / "approvabot"
+        for filename in ("test_review.py", "test_publish.py"):
+            self.assertTrue(
+                (approvabot_dir / filename).is_file(),
+                f"Expected ApprovaBot test module missing: .github/approvabot/{filename}",
+            )
+
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"PYTHONPATH=src {core_cmd}", readme)
+        self.assertIn(approvabot_cmd, readme)
+
     def test_jactionlint_validates_all_workflows_action_and_examples_when_available(self) -> None:
         jactionlint_bin = shutil.which("jactionlint")
         if not jactionlint_bin:
