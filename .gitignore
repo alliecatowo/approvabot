@@ -1,6 +1,6 @@
-__pycache__/
-*.py[cod]
-*.egg-info/
-.pytest_cache/
-dist/
-build/
+node_modules/
+.vercel/
+.env*
+!.env.example
+coverage/
+*.pem
