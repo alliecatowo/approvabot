@@ -24,6 +24,37 @@ def require(ok):
         raise ValueError("Review constraint failed")
 
 
+# Deliberate refusals. Each is a fixed code, never data from a response or an exception.
+SKIP_REASONS = {
+    "CI_WORKFLOW_CHANGED": "This PR changes the CI workflow that ApprovaBot trusts, so its result cannot vouch for itself.",
+    "BASE_MOVED": "main moved after CI ran. The next CI run on this PR gets a fresh review.",
+    "REVIEW_HISTORY_FULL": "This PR already has 100 or more reviews.",
+    "PR_CLOSED": "The pull request is closed or merged.",
+    "PR_MOVED": "The pull request head or base changed during the review.",
+    "PR_DRAFT": "Draft pull requests are not reviewed.",
+    "TOO_MANY_FILES": "The change touches more files than the review limit.",
+    "DIFF_TOO_LARGE": "The diff is larger than the review limit.",
+    "DIFF_TRUNCATED": "GitHub omitted part of the diff, so it cannot be reviewed in full.",
+    "EMPTY_DIFF": "There is no diff to review.",
+    "SECRET_LIKE_CONTENT": "The diff contains text that looks like a credential.",
+    "REQUEST_TOO_LARGE": "The review request would exceed the size limit.",
+}
+
+
+class Skip(ValueError):
+    """Not eligible for review. Exits 0 with a notice, unlike a verification failure."""
+
+    def __init__(self, reason):
+        require(reason in SKIP_REASONS)
+        super().__init__(reason)
+        self.reason = reason
+
+
+def skip_unless(ok, reason):
+    if not ok:
+        raise Skip(reason)
+
+
 def verify_engine(root):
     """Check the published Python package manifest before importing any engine code."""
     digest = hashlib.sha256()
@@ -136,9 +167,11 @@ def snapshot(client, e, number, head, base):
     from claude_review_gate.policy import context_from_github_event
 
     data = client.get_pull_request(REPO, number)
-    require(data["number"] == number and data["state"] == "open" and data["merged"] is False)
-    require(data["base"]["ref"] == "main" and data["base"]["sha"] == base)
-    require(data["head"]["sha"] == head and data["draft"] is False)
+    require(data["number"] == number)
+    skip_unless(data["state"] == "open" and data["merged"] is False, "PR_CLOSED")
+    require(data["base"]["ref"] == "main")
+    skip_unless(data["base"]["sha"] == base and data["head"]["sha"] == head, "PR_MOVED")
+    skip_unless(data["draft"] is False, "PR_DRAFT")
     require(data["user"]["login"] == "alliecatowo" and data["author_association"] == "OWNER")
     for key in ("head", "base"):
         repo = data[key]["repo"]
@@ -146,7 +179,8 @@ def snapshot(client, e, number, head, base):
         require(repo["fork"] is False and repo["private"] is True)
     for field in ("changed_files", "additions", "deletions"):
         require(type(data[field]) is int and data[field] >= 0)
-    require(0 < data["changed_files"] <= MAX_FILES)
+    skip_unless(data["changed_files"] > 0, "EMPTY_DIFF")
+    skip_unless(data["changed_files"] <= MAX_FILES, "TOO_MANY_FILES")
     # Minimize data sent to the reviewer. Ignore title, body, labels and comments.
     return context_from_github_event(
         "workflow_run", REPO, {"pull_request": dict(data, title="", body="")}
@@ -177,7 +211,8 @@ def check_signal(e, get):
             or job['run_attempt'] != 1 or job['head_sha'] != e['HEAD_SHA']):
         return False
     path = '/contents/.github/workflows/policy-tests.yml?ref='
-    return get(path + e['BASE_SHA'])['sha'] == get(path + e['HEAD_SHA'])['sha']
+    skip_unless(get(path + e['BASE_SHA'])['sha'] == get(path + e['HEAD_SHA'])['sha'], "CI_WORKFLOW_CHANGED")
+    return True
 
 
 def eligible(e):
@@ -190,10 +225,11 @@ def eligible(e):
     require(check_signal(e, get))
     repo = get("")
     require(repo["default_branch"] == "main" and str(repo["id"]) == e["TRUSTED_ID"])
-    require(get("/branches/main")["commit"]["sha"] == e["BASE_SHA"])
+    skip_unless(get("/branches/main")["commit"]["sha"] == e["BASE_SHA"], "BASE_MOVED")
     pr, head, base = e["PR"], e["HEAD_SHA"], e["BASE_SHA"]
     reviews = get(f"/pulls/{pr}/reviews?per_page=100")
-    require(isinstance(reviews, list) and len(reviews) < 100)
+    require(isinstance(reviews, list))
+    skip_unless(len(reviews) < 100, "REVIEW_HISTORY_FULL")
     marker = f"<!-- approvabot:{pr}:{base}:{head} -->"
     return not any(r["user"]["login"] == "github-actions[bot]" and r["commit_id"] == head
                    and (r["body"] or "").startswith(marker) for r in reviews)
@@ -209,14 +245,16 @@ def review(e):
         return None
     client = github(e, number, head, base)
     ctx = snapshot(client, e, number, head, base)
-    diff, _, _ = client.get_compare_diff(
+    diff, reason, _ = client.get_compare_diff(
         REPO, base, head, max_files=MAX_FILES, max_diff_bytes=MAX_PATCH_BYTES,
         expected_changed_files=ctx.changed_files, expected_additions=ctx.additions,
         expected_deletions=ctx.deletions,
     )
+    if diff is None and reason in ("TOO_MANY_FILES", "DIFF_TOO_LARGE", "DIFF_TRUNCATED", "EMPTY_DIFF"):
+        raise Skip(reason)
     require(diff and diff.coverage_verified)
     prompt = build_user_prompt(ctx, diff)
-    require(redact_secrets(prompt) == prompt and "PRIVATE KEY-----" not in prompt)
+    skip_unless(redact_secrets(prompt) == prompt and "PRIVATE KEY-----" not in prompt, "SECRET_LIKE_CONTENT")
     system = build_system_prompt() + (
         '\nAlso include "reviewed_base_sha" matching base_sha. Keep all findings concise.'
     )
@@ -224,7 +262,7 @@ def review(e):
                "thinking": {"type": "between_tools"}, "system": system,
                "messages": [{"role": "user", "content": prompt}]}
     body = json.dumps(payload, separators=(",", ":")).encode()
-    require(len(body) <= 24000)
+    skip_unless(len(body) <= 24000, "REQUEST_TOO_LARGE")
     token = exchange(e)
     require(snapshot(client, e, number, head, base) == ctx)
     reply = call("api.anthropic.com", "POST", "/v1/messages",
@@ -285,6 +323,10 @@ if __name__ == "__main__":
             print(f"head={result.reviewed_head_sha}", file=stream)
             print(f"base={result.base_sha}", file=stream)
 
+    except Skip as skipped:
+        # Fixed text only. A skip is a decision, not a fault, so the run stays green.
+        print(f"::notice title=ApprovaBot skipped ({skipped.reason})::{SKIP_REASONS[skipped.reason]}")
+        sys.exit(0)
     except FederationDenied as failure:
         sys.exit(f"Anthropic federation refused the verified post-PR identity (HTTP {failure.args[0]}).")
     except Exception:
