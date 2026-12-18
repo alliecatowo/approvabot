@@ -55,6 +55,7 @@ class TestReview(unittest.TestCase):
         self.messages = 0
         self.signal = deepcopy(SIGNAL)
         self.signal_blob = "c" * 40
+        self.main_tip = BASE
         self.verdict = dict(schema_version="1.0", defensive_review_only=True, reviewed_head_sha=HEAD,
                             reviewed_base_sha=BASE, verdict="PASS", summary="Looks fine", findings=[])
 
@@ -70,7 +71,7 @@ class TestReview(unittest.TestCase):
                 "/contents/.github/workflows/policy-tests.yml?ref=" + BASE: {"sha": "c" * 40},
                 "/contents/.github/workflows/policy-tests.yml?ref=" + HEAD: {"sha": self.signal_blob},
                 "": {"default_branch": "main", "id": 123},
-                "/branches/main": {"commit": {"sha": BASE}},
+                "/branches/main": {"commit": {"sha": self.main_tip}},
                 "/pulls/9/reviews?per_page=100": self.bot_reviews,
             }
             if route in metadata:
@@ -195,6 +196,32 @@ class TestReview(unittest.TestCase):
         self.diff["files"][0]["patch"] += "x" * review.MAX_PATCH_BYTES
         self.assertRaises(ValueError, review.review, ENV)
         self.assertEqual(self.messages, 0)
+
+    def assertSkips(self, reason):
+        with self.assertRaises(review.Skip) as caught:
+            review.review(ENV)
+        self.assertEqual(caught.exception.reason, reason)
+        self.assertEqual((self.exchanges, self.messages), (0, 0))
+
+    def test_limits_and_workflow_changes_skip_instead_of_failing(self):
+        cases = {
+            "CI_WORKFLOW_CHANGED": lambda: setattr(self, "signal_blob", "d" * 40),
+            "BASE_MOVED": lambda: setattr(self, "main_tip", "d" * 40),
+            "PR_DRAFT": lambda: self.pr[0].update(draft=True),
+            "PR_CLOSED": lambda: self.pr[0].update(state="closed"),
+            "TOO_MANY_FILES": lambda: self.pr[0].update(changed_files=review.MAX_FILES + 1),
+            "DIFF_TRUNCATED": lambda: self.diff.update(truncated=True),
+        }
+        for reason, mutate in cases.items():
+            with self.subTest(reason=reason):
+                self.setUp()
+                mutate()
+                self.assertSkips(reason)
+
+    def test_unknown_skip_reason_is_a_failure(self):
+        with self.assertRaises(ValueError) as caught:
+            review.Skip("anything from a response")
+        self.assertNotIsInstance(caught.exception, review.Skip)
 
 
 if __name__ == "__main__":
