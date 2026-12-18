@@ -1,0 +1,114 @@
+{
+  "scenario_id": "retry_idempotent",
+  "description": "Retrying the exact same PR head and base produces identical review/gate/comment outputs and zero duplicate PR comments.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "event_payload": {
+    "action": "synchronize",
+    "number": 109,
+    "pull_request": {
+      "number": 109,
+      "state": "open",
+      "draft": false,
+      "title": "Bound retry backoff exponent",
+      "body": "Caps exponential backoff attempt count to avoid overflow.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 2,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        }
+      ],
+      "head": {
+        "sha": "9000000000000000000000000000000000000002",
+        "ref": "feature/bounded-backoff",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "9000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "9000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/retry.py",
+        "status": "modified",
+        "additions": 2,
+        "deletions": 1,
+        "changes": 3,
+        "patch": "@@ -8,3 +8,4 @@ def retry_backoff(attempt: int) -> float:\n     \"\"\"Compute deterministic exponential backoff.\"\"\"\n-    return 1.0\n+    bounded = max(0, min(attempt, 5))\n+    return float(2 ** bounded)\n     # end"
+      }
+    ]
+  },
+  "provider_verdict_json": {
+    "schema_version": "1.0",
+    "defensive_review_only": true,
+    "reviewed_head_sha": "9000000000000000000000000000000000000002",
+    "reviewed_base_sha": "9000000000000000000000000000000000000001",
+    "verdict": "PASS",
+    "summary": "Exponential backoff exponent is cleanly bounded between 0 and 5.",
+    "findings": []
+  },
+  "provider_verdict_fail_json": {
+    "schema_version": "1.0",
+    "defensive_review_only": true,
+    "reviewed_head_sha": "9000000000000000000000000000000000000002",
+    "reviewed_base_sha": "9000000000000000000000000000000000000001",
+    "verdict": "FAIL",
+    "summary": "Retry backoff lacks jitter for thundering-herd protection.",
+    "findings": [
+      {
+        "severity": "high",
+        "category": "reliability",
+        "file": "src/service/retry.py",
+        "line": 10,
+        "side": "RIGHT",
+        "title": "Unjittered retry backoff risks synchronized retry storms",
+        "evidence": "return float(2 ** bounded)",
+        "description": "Deterministic retry delays without jitter can synchronize failures across replicas.",
+        "recommendation": "Add bounded deterministic or decorrelated jitter to retry delays."
+      }
+    ]
+  },
+  "expected": {
+    "preflight_eligible": true,
+    "run_1_comment_action": "created",
+    "run_1_comment_reason_code": "COMMENT_CREATED",
+    "run_2_comment_action": "unchanged",
+    "run_2_comment_reason_code": "COMMENT_UNCHANGED",
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "expected_stored_comments": 1
+  }
+}

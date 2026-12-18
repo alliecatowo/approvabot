@@ -1,0 +1,242 @@
+{
+  "scenario_id": "stale_head_and_base",
+  "description": "Pre-review and post-review head/base SHA drift (including provider='none') plus clean recovery when a fresh event matches live head/base.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "shas": {
+    "initial_base": "7000000000000000000000000000000000000001",
+    "initial_head": "7000000000000000000000000000000000000002",
+    "drifted_head": "7000000000000000000000000000000000000003",
+    "drifted_base": "7000000000000000000000000000000000000004"
+  },
+  "anthropic_config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-5-20250929",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "disabled_config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "none",
+    "model": "",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "initial_event_payload": {
+    "action": "synchronize",
+    "number": 107,
+    "pull_request": {
+      "number": 107,
+      "state": "open",
+      "draft": false,
+      "title": "Adjust cache TTL constant",
+      "body": "Updates default TTL for deterministic response caching.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 2,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        }
+      ],
+      "head": {
+        "sha": "7000000000000000000000000000000000000002",
+        "ref": "feature/cache-ttl",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "7000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "initial_compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "7000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/cache.py",
+        "status": "modified",
+        "additions": 2,
+        "deletions": 1,
+        "changes": 3,
+        "patch": "@@ -5,3 +5,4 @@ def get_ttl_seconds() -> int:\n     \"\"\"Return cache TTL.\"\"\"\n-    return 30\n+    # Bounded TTL for deterministic caching\n+    return 45\n     # end"
+      }
+    ]
+  },
+  "initial_provider_verdict_json": {
+    "schema_version": "1.0",
+    "defensive_review_only": true,
+    "reviewed_head_sha": "7000000000000000000000000000000000000002",
+    "reviewed_base_sha": "7000000000000000000000000000000000000001",
+    "verdict": "PASS",
+    "summary": "Cache TTL adjustment is bounded and safe.",
+    "findings": []
+  },
+  "drift_cases": [
+    {
+      "case_id": "head_drift_pre_anthropic",
+      "provider": "anthropic",
+      "live_before_head": "7000000000000000000000000000000000000003",
+      "live_before_base": "7000000000000000000000000000000000000001",
+      "live_after_head": "7000000000000000000000000000000000000003",
+      "live_after_base": "7000000000000000000000000000000000000001",
+      "expected_reason_code": "HEAD_SHA_MISMATCH_PRE",
+      "expected_publish_skip_reason": "STALE_HEAD_SKIPPED",
+      "expect_reviewed_head_empty": true
+    },
+    {
+      "case_id": "head_drift_pre_none",
+      "provider": "none",
+      "live_before_head": "7000000000000000000000000000000000000003",
+      "live_before_base": "7000000000000000000000000000000000000001",
+      "live_after_head": "7000000000000000000000000000000000000003",
+      "live_after_base": "7000000000000000000000000000000000000001",
+      "expected_reason_code": "HEAD_SHA_MISMATCH_PRE",
+      "expected_publish_skip_reason": "STALE_HEAD_SKIPPED",
+      "expect_reviewed_head_empty": true
+    },
+    {
+      "case_id": "base_drift_pre_anthropic",
+      "provider": "anthropic",
+      "live_before_head": "7000000000000000000000000000000000000002",
+      "live_before_base": "7000000000000000000000000000000000000004",
+      "live_after_head": "7000000000000000000000000000000000000002",
+      "live_after_base": "7000000000000000000000000000000000000004",
+      "expected_reason_code": "BASE_SHA_MISMATCH_PRE",
+      "expected_publish_skip_reason": "STALE_BASE_SKIPPED",
+      "expect_reviewed_head_empty": true
+    },
+    {
+      "case_id": "base_drift_pre_none",
+      "provider": "none",
+      "live_before_head": "7000000000000000000000000000000000000002",
+      "live_before_base": "7000000000000000000000000000000000000004",
+      "live_after_head": "7000000000000000000000000000000000000002",
+      "live_after_base": "7000000000000000000000000000000000000004",
+      "expected_reason_code": "BASE_SHA_MISMATCH_PRE",
+      "expected_publish_skip_reason": "STALE_BASE_SKIPPED",
+      "expect_reviewed_head_empty": true
+    },
+    {
+      "case_id": "head_drift_post_anthropic",
+      "provider": "anthropic",
+      "live_before_head": "7000000000000000000000000000000000000002",
+      "live_before_base": "7000000000000000000000000000000000000001",
+      "live_after_head": "7000000000000000000000000000000000000003",
+      "live_after_base": "7000000000000000000000000000000000000001",
+      "expected_reason_code": "HEAD_SHA_MISMATCH_POST",
+      "expected_publish_skip_reason": "STALE_HEAD_SKIPPED",
+      "expect_reviewed_head_empty": false
+    },
+    {
+      "case_id": "base_drift_post_anthropic",
+      "provider": "anthropic",
+      "live_before_head": "7000000000000000000000000000000000000002",
+      "live_before_base": "7000000000000000000000000000000000000001",
+      "live_after_head": "7000000000000000000000000000000000000002",
+      "live_after_base": "7000000000000000000000000000000000000004",
+      "expected_reason_code": "BASE_SHA_MISMATCH_POST",
+      "expected_publish_skip_reason": "STALE_BASE_SKIPPED",
+      "expect_reviewed_head_empty": false
+    }
+  ],
+  "recovery_case": {
+    "event_payload": {
+      "action": "synchronize",
+      "number": 107,
+      "pull_request": {
+        "number": 107,
+        "state": "open",
+        "draft": false,
+        "title": "Adjust cache TTL constant",
+        "body": "Fresh synchronize event matching updated live head and base SHAs.",
+        "author_association": "MEMBER",
+        "changed_files": 1,
+        "additions": 2,
+        "deletions": 1,
+        "user": {
+          "login": "service-maintainer"
+        },
+        "labels": [
+          {
+            "name": "claude-review"
+          }
+        ],
+        "head": {
+          "sha": "7000000000000000000000000000000000000003",
+          "ref": "feature/cache-ttl",
+          "repo": {
+            "id": 42001,
+            "full_name": "example-org/sample-service",
+            "fork": false
+          }
+        },
+        "base": {
+          "sha": "7000000000000000000000000000000000000004",
+          "ref": "main",
+          "repo": {
+            "id": 42001,
+            "full_name": "example-org/sample-service",
+            "fork": false
+          }
+        }
+      }
+    },
+    "compare_diff": {
+      "status": "ahead",
+      "base_commit": {
+        "sha": "7000000000000000000000000000000000000004"
+      },
+      "files": [
+        {
+          "filename": "src/service/cache.py",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "changes": 3,
+          "patch": "@@ -5,3 +5,4 @@ def get_ttl_seconds() -> int:\n     \"\"\"Return cache TTL.\"\"\"\n-    return 30\n+    # Bounded TTL after rebase onto updated base\n+    return 45\n     # end"
+        }
+      ]
+    },
+    "provider_verdict_json": {
+      "schema_version": "1.0",
+      "defensive_review_only": true,
+      "reviewed_head_sha": "7000000000000000000000000000000000000003",
+      "reviewed_base_sha": "7000000000000000000000000000000000000004",
+      "verdict": "PASS",
+      "summary": "Rebased cache TTL change verified on exact new head and base SHAs.",
+      "findings": []
+    },
+    "expected": {
+      "verdict": "PASS",
+      "reason_code": "APPROVED",
+      "exact_head_verified": true,
+      "gate_passed": true,
+      "enforcement_mode": "report-only",
+      "exit_code": 0
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "scenario_id": "provider_unavailable_none",
+  "description": "Disabled provider ('none') fails closed before compare diff fetch and produces visibly unreviewed report-only output.",
+  "enforcement_mode": "report-only",
+  "simulates_github_approval": false,
+  "event_name": "pull_request",
+  "repository": "example-org/sample-service",
+  "config": {
+    "mode": "report-only",
+    "opt_in_mode": "label",
+    "opt_in_label": "claude-review",
+    "provider": "none",
+    "model": "",
+    "max_diff_bytes": 120000,
+    "max_files": 40
+  },
+  "event_payload": {
+    "action": "opened",
+    "number": 103,
+    "pull_request": {
+      "number": 103,
+      "state": "open",
+      "draft": false,
+      "title": "Document healthcheck response codes",
+      "body": "Adds inline comments documenting healthcheck endpoints.",
+      "author_association": "MEMBER",
+      "changed_files": 1,
+      "additions": 2,
+      "deletions": 1,
+      "user": {
+        "login": "service-maintainer"
+      },
+      "labels": [
+        {
+          "name": "claude-review"
+        }
+      ],
+      "head": {
+        "sha": "3000000000000000000000000000000000000002",
+        "ref": "docs/healthcheck-notes",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      },
+      "base": {
+        "sha": "3000000000000000000000000000000000000001",
+        "ref": "main",
+        "repo": {
+          "id": 42001,
+          "full_name": "example-org/sample-service",
+          "fork": false
+        }
+      }
+    }
+  },
+  "compare_diff": {
+    "status": "ahead",
+    "base_commit": {
+      "sha": "3000000000000000000000000000000000000001"
+    },
+    "files": [
+      {
+        "filename": "src/service/health.py",
+        "status": "modified",
+        "additions": 2,
+        "deletions": 1,
+        "changes": 3,
+        "patch": "@@ -1,3 +1,4 @@\n def is_ready() -> bool:\n-    return True\n+    # Returns HTTP 200 when dependencies are healthy.\n+    return True\n # end"
+      }
+    ]
+  },
+  "expected": {
+    "preflight_eligible": true,
+    "preflight_reason_code": "ELIGIBLE",
+    "verdict": "FAIL",
+    "reason_code": "PROVIDER_DISABLED",
+    "exact_head_verified": false,
+    "gate_passed": false,
+    "enforcement_mode": "report-only",
+    "exit_code": 0,
+    "expected_github_requests": 1,
+    "visibly_unreviewed": true
+  }
+}
