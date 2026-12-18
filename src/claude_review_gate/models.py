@@ -63,6 +63,7 @@ class GateConfig:
     max_files: int = 40
     allowed_associations: tuple[str, ...] = ("OWNER", "MEMBER", "COLLABORATOR")
     allow_draft: bool = False
+    config_errors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
