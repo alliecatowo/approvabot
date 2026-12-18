@@ -7,7 +7,9 @@ export const MODELS = {
 } as const;
 export type ModelId = keyof typeof MODELS;
 
-export const DEFAULT_MODEL: ModelId = "claude-opus-5-5";
+/** Sonnet reviews; Opus only merges findings when a big PR is split across several Sonnet reviewers. */
+export const DEFAULT_MODEL: ModelId = "claude-sonnet-5-5";
+export const DEFAULT_ORCHESTRATOR: ModelId = "claude-opus-5-5";
 
 const RepoConfig = z.object({
   enabled: z.boolean().default(true),
@@ -16,8 +18,12 @@ const RepoConfig = z.object({
   instructions: z.string().max(4000).default(""),
   ignore: z.array(z.string()).default([]),
   review_drafts: z.boolean().default(false),
-  max_findings: z.number().int().min(1).max(25).default(10),
+  orchestrator_model: z.enum(Object.keys(MODELS) as [ModelId, ...ModelId[]]).nullable().optional(),
+  max_findings: z.number().int().min(1).max(25).default(8),
+  /** Context per reviewer call. */
   max_context_tokens: z.number().int().min(20_000).max(400_000).default(150_000),
+  /** Big PRs are split across up to this many parallel reviewers; anything beyond is reported as not reviewed. */
+  max_reviewers: z.number().int().min(1).max(6).default(4),
 });
 export type RepoConfig = z.infer<typeof RepoConfig>;
 
@@ -45,4 +51,12 @@ export function resolveModel(config: RepoConfig, env: NodeJS.ProcessEnv = proces
   const fromEnv = env.APPROVABOT_MODEL;
   if (fromEnv && fromEnv in MODELS) return fromEnv as ModelId;
   return DEFAULT_MODEL;
+}
+
+export function resolveOrchestrator(config: RepoConfig, env: NodeJS.ProcessEnv = process.env): ModelId | null {
+  if (config.orchestrator_model !== undefined) return config.orchestrator_model;
+  const fromEnv = env.APPROVABOT_ORCHESTRATOR_MODEL;
+  if (fromEnv === "none") return null;
+  if (fromEnv && fromEnv in MODELS) return fromEnv as ModelId;
+  return DEFAULT_ORCHESTRATOR;
 }

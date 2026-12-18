@@ -42,7 +42,7 @@ export async function POST(request: Request): Promise<Response> {
       const outcome = await runReview({
         octokit,
         appId,
-        botLogin: `${slug}[bot]`,
+        slug,
         owner: job.owner,
         repo: job.repo,
         pull: job.pull,

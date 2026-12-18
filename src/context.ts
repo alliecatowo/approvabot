@@ -21,6 +21,9 @@ export interface FileContext {
 
 export interface ContextPlan {
   files: FileContext[];
+  /** Files grouped into reviewer-sized chunks (one chunk for most PRs). */
+  chunks: FileContext[][];
+  totalFiles: number;
   /** Files skipped entirely, with the reason (shown in the check run). */
   skipped: Array<{ path: string; reason: string }>;
   estimatedTokens: number;
@@ -61,7 +64,10 @@ const MAX_FILE_CHARS = 120_000;
 export async function planContext(
   files: PrFile[],
   opts: {
+    /** Budget per reviewer call. */
     budgetTokens: number;
+    /** How many reviewer calls a big PR may be split across. */
+    maxChunks?: number;
     ignore: string[];
     fetchContent: (path: string) => Promise<string | null>;
   },
@@ -75,8 +81,9 @@ export async function planContext(
   }
   candidates.sort((a, b) => priority(b.filename) - priority(a.filename) || b.changes - a.changes);
 
+  const total = opts.budgetTokens * (opts.maxChunks ?? 1);
   let used = 0;
-  const patchBudget = Math.floor(opts.budgetTokens * 0.6);
+  const patchBudget = Math.floor(total * 0.6);
   const chosen: FileContext[] = [];
   for (const f of candidates) {
     if (!f.patch) {
@@ -99,18 +106,46 @@ export async function planContext(
   }
 
   // Full-file context for the most important changed files, fetched in parallel, added in priority order.
-  const wantContent = chosen.filter((c) => c.status !== "removed").slice(0, 40);
+  const wantContent = chosen.filter((c) => c.status !== "removed").slice(0, 40 * (opts.maxChunks ?? 1));
   const contents = await mapLimit(wantContent, 8, (c) => opts.fetchContent(c.path).catch(() => null));
   wantContent.forEach((c, i) => {
     const text = contents[i];
     if (!text || text.length > MAX_FILE_CHARS || text.includes("\u0000")) return;
     const cost = estimateTokens(text);
-    if (used + cost > opts.budgetTokens) return;
+    if (used + cost > total || fileCost(c) + cost > opts.budgetTokens) return;
     used += cost;
     c.content = text;
   });
 
-  return { files: chosen, skipped, estimatedTokens: used };
+  return { files: chosen, chunks: chunkFiles(chosen, opts.budgetTokens), skipped, totalFiles: files.length, estimatedTokens: used };
+}
+
+const fileCost = (f: FileContext) => estimateTokens(f.patch ?? "") + estimateTokens(f.content ?? "") + 50;
+
+/**
+ * Split files into chunks that each fit one reviewer call. Files from the same directory
+ * stay together where possible so each reviewer sees related code side by side.
+ */
+export function chunkFiles(files: FileContext[], budgetTokens: number): FileContext[][] {
+  const total = files.reduce((n, f) => n + fileCost(f), 0);
+  if (total <= budgetTokens) return files.length ? [files] : [];
+  const dir = (p: string) => p.slice(0, p.lastIndexOf("/") + 1);
+  const ordered = [...files].sort((a, b) => dir(a.path).localeCompare(dir(b.path)) || a.path.localeCompare(b.path));
+  const chunks: FileContext[][] = [];
+  let current: FileContext[] = [];
+  let size = 0;
+  for (const f of ordered) {
+    const c = fileCost(f);
+    if (current.length && size + c > budgetTokens) {
+      chunks.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(f);
+    size += c;
+  }
+  if (current.length) chunks.push(current);
+  return chunks;
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {

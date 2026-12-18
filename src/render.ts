@@ -65,8 +65,18 @@ export function prepareFindings(
   for (const f of limited) {
     const anchors = anchorsByPath.get(f.path);
     const lineSet = f.side === "LEFT" ? anchors?.left : anchors?.right;
-    if (!anchors || !lineSet?.has(f.line)) {
+    if (!anchors || !lineSet) {
       unanchored.push(f);
+      continue;
+    }
+    if (!lineSet.has(f.line)) {
+      const near = nearest(lineSet, f.line, SNAP_DISTANCE);
+      if (near === null) {
+        unanchored.push(f);
+        continue;
+      }
+      // Snap to the closest line GitHub accepts; say where the problem really is.
+      comments.push({ path: f.path, line: near, side: f.side, body: commentBody({ ...f, suggestion: null }, f.line) });
       continue;
     }
     const c: InlineComment = { path: f.path, line: f.line, side: f.side, body: commentBody(f) };
@@ -89,8 +99,20 @@ export function prepareFindings(
   return { comments, unanchored, kept: limited, duplicates };
 }
 
-export function commentBody(f: Finding): string {
+const SNAP_DISTANCE = 15;
+
+export function nearest(lines: Set<number>, target: number, maxDistance: number): number | null {
+  let best: number | null = null;
+  for (const l of lines) {
+    const d = Math.abs(l - target);
+    if (d <= maxDistance && (best === null || d < Math.abs(best - target))) best = l;
+  }
+  return best;
+}
+
+export function commentBody(f: Finding, actualLine?: number): string {
   const parts = [`**${SEVERITY_LABEL[f.severity]}** — ${f.title}`, "", f.body.trim()];
+  if (actualLine !== undefined) parts.push("", `<sub>This is about line ${actualLine}, which is outside the diff.</sub>`);
   if (f.suggestion !== null && f.side === "RIGHT") {
     parts.push("", "```suggestion", f.suggestion.replace(/\n$/, ""), "```");
   }
@@ -98,31 +120,54 @@ export function commentBody(f: Finding): string {
   return parts.join("\n");
 }
 
-export function reviewBody(args: {
-  output: ReviewOutput;
-  rendered: RenderedReview;
+export interface ReviewStats {
   headSha: string;
-  usage: Usage;
-}): string {
+  model: string;
+  reviewedFiles: number;
+  totalFiles: number;
+  additions: number;
+  deletions: number;
+}
+
+export function header(stats: ReviewStats, issues: number): string {
+  const what = issues === 0 ? "no issues found" : `${issues} issue${issues === 1 ? "" : "s"}`;
+  const files =
+    stats.reviewedFiles === stats.totalFiles ? `${stats.totalFiles} file${stats.totalFiles === 1 ? "" : "s"}` : `${stats.reviewedFiles} of ${stats.totalFiles} files`;
+  return `**ApprovaBot** · ${what} · reviewed ${files} (+${stats.additions}/−${stats.deletions}) at \`${stats.headSha.slice(0, 7)}\` with ${stats.model}`;
+}
+
+const FOOTER = "<sub>Advisory review: it never blocks merging. Comment `@approvabot review` or re-run the ApprovaBot check to review again.</sub>";
+
+export function reviewBody(args: { output: ReviewOutput; rendered: RenderedReview; stats: ReviewStats; allInBody?: boolean }): string {
   const { output, rendered } = args;
-  const lines = [output.summary.trim()];
-  if (rendered.unanchored.length) {
-    lines.push("", "**Findings outside the changed lines**", "");
-    for (const f of rendered.unanchored) {
-      lines.push(`- **${SEVERITY_LABEL[f.severity]}** \`${f.path}:${f.line}\` — ${f.title}: ${f.body.trim()} <!-- approvabot:fp=${fingerprint(f)} -->`);
+  const lines = [header(args.stats, rendered.kept.length), "", output.summary.trim()];
+  if (args.stats.reviewedFiles < args.stats.totalFiles) {
+    lines.push("", `This PR is larger than the review budget, so this is a partial review. The check run lists the files that were not reviewed.`);
+  }
+  lines.push("", "| | Issue | Where |", "|---|---|---|");
+  for (const f of rendered.kept) lines.push(`| ${SEVERITY_LABEL[f.severity]} | ${f.title.replace(/\|/g, "\\|")} | \`${f.path}:${f.line}\` |`);
+  const inBody = args.allInBody ? rendered.kept : rendered.unanchored;
+  if (inBody.length) {
+    lines.push("", args.allInBody ? "**Details**" : "**Outside the changed lines**", "");
+    for (const f of inBody) {
+      lines.push(`- **${SEVERITY_LABEL[f.severity]}** \`${f.path}:${f.line}\` — ${f.title}: ${f.body.trim().replace(/\n+/g, " ")} <!-- approvabot:fp=${fingerprint(f)} -->`);
     }
   }
-  lines.push(
-    "",
-    `<sub>Advisory review of ${args.headSha.slice(0, 7)} by ${args.usage.model}. It never blocks merging. Comment \`@approvabot review\` to run it again.</sub>`,
-  );
+  lines.push("", FOOTER);
   return lines.join("\n");
 }
+
+export function cleanBody(stats: ReviewStats): string {
+  return `${header(stats, 0)}\n\n${FOOTER}`;
+}
+
+export const isCleanBody = (body: string | null | undefined) => !!body?.startsWith("**ApprovaBot** · no issues found");
 
 export function checkSummary(args: {
   rendered: RenderedReview;
   output: ReviewOutput;
   reviewedFiles: number;
+  totalFiles?: number;
   skipped: Array<{ path: string; reason: string }>;
   usage: Usage;
   configWarning?: string;
@@ -144,7 +189,9 @@ export function checkSummary(args: {
   }
   if (rendered.duplicates) summary.push("", `${rendered.duplicates} finding(s) already reported on this PR were not repeated.`);
   const text: string[] = [
-    `Reviewed ${args.reviewedFiles} file(s) with ${args.usage.model}.`,
+    args.totalFiles && args.totalFiles > args.reviewedFiles
+      ? `Partial review: reviewed ${args.reviewedFiles} of ${args.totalFiles} files with ${args.usage.model}.`
+      : `Reviewed ${args.reviewedFiles} file(s) with ${args.usage.model}.`,
     `Tokens: ${args.usage.inputTokens} input, ${args.usage.cacheReadTokens} cached, ${args.usage.cacheWriteTokens} cache write, ${args.usage.outputTokens} output (about $${args.usage.costUsd.toFixed(3)}).`,
   ];
   if (args.skipped.length) {

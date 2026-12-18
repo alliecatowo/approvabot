@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { MODELS, type ModelId } from "./config.js";
-import { SYSTEM_PROMPT } from "./prompt.js";
+import { MERGE_PROMPT, SYSTEM_PROMPT } from "./prompt.js";
 
 export const Finding = z.object({
   path: z.string(),
@@ -22,6 +22,12 @@ export const ReviewOutput = z.object({
 });
 export type ReviewOutput = z.infer<typeof ReviewOutput>;
 
+const MergeOutput = z.object({
+  summary: z.string(),
+  /** Indices into the candidate list, most severe first. Duplicates and noise are left out. */
+  keep: z.array(z.number().int()),
+});
+
 export interface Usage {
   model: string;
   inputTokens: number;
@@ -33,53 +39,46 @@ export interface Usage {
 
 export class ReviewError extends Error {}
 
-export async function reviewWithClaude(args: {
+export type Effort = "low" | "medium" | "high" | "xhigh";
+type ContentBlock = { type: "text"; text: string; cache_control?: { type: "ephemeral" } };
+
+let defaultClient: Anthropic | null = null;
+const client = () => (defaultClient ??= new Anthropic({ maxRetries: 2 }));
+
+async function structuredCall<T extends z.ZodType>(args: {
   model: ModelId;
-  effort: "low" | "medium" | "high" | "xhigh";
-  filesBlock: string;
-  taskBlock: string;
+  effort: Effort;
+  system: string;
+  content: ContentBlock[];
+  schema: T;
   signal?: AbortSignal;
-  client?: Anthropic;
-}): Promise<{ output: ReviewOutput; usage: Usage }> {
-  const client = args.client ?? new Anthropic();
-  const stream = client.beta.messages.stream(
+}): Promise<{ output: z.infer<T>; usage: Usage }> {
+  // Thinking is left at the model default (adaptive). Overloaded (529) and rate-limit
+  // errors are retried by the SDK.
+  const stream = client().beta.messages.stream(
     {
       model: args.model,
-      max_tokens: 32_000,
+      max_tokens: 16_000,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      thinking: { type: "adaptive" },
-      output_config: { effort: args.effort, format: betaZodOutputFormat(ReviewOutput) },
-      system: [{ type: "text", text: SYSTEM_PROMPT }],
-      messages: [
-        {
-          role: "user",
-          content: [
-            // File contents first and cached: a re-run on the same commit reuses them.
-            { type: "text", text: `<files>\n${args.filesBlock}\n</files>`, cache_control: { type: "ephemeral" } },
-            { type: "text", text: args.taskBlock },
-          ],
-        },
-      ],
+      output_config: { effort: args.effort, format: betaZodOutputFormat(args.schema) },
+      system: [{ type: "text", text: args.system }],
+      messages: [{ role: "user", content: args.content }],
     },
     { signal: args.signal },
   );
   const message = await stream.finalMessage();
-
-  if (message.stop_reason === "refusal") {
-    throw new ReviewError("Claude declined to review this pull request.");
-  }
-  if (message.stop_reason === "max_tokens") {
-    throw new ReviewError("The review ran out of output tokens before finishing.");
-  }
-  const output = message.parsed_output;
+  if (message.stop_reason === "refusal") throw new ReviewError("Claude declined to review this pull request.");
+  if (message.stop_reason === "max_tokens") throw new ReviewError("The review ran out of output tokens before finishing.");
+  const output = message.parsed_output as z.infer<T> | null;
   if (!output) throw new ReviewError("Claude returned a review that did not match the expected format.");
+  return { output, usage: toUsage(message.model, args.model, message.usage) };
+}
 
-  const u = message.usage;
-  const served = (message.model in MODELS ? message.model : args.model) as ModelId;
-  const price = MODELS[served];
+function toUsage(served: string, requested: ModelId, u: Anthropic.Beta.BetaUsage): Usage {
+  const price = MODELS[(served in MODELS ? served : requested) as ModelId];
   const usage: Usage = {
-    model: message.model,
+    model: served,
     inputTokens: u.input_tokens,
     outputTokens: u.output_tokens,
     cacheReadTokens: u.cache_read_input_tokens ?? 0,
@@ -87,10 +86,67 @@ export async function reviewWithClaude(args: {
     costUsd: 0,
   };
   usage.costUsd =
-    (usage.inputTokens * price.input +
-      usage.outputTokens * price.output +
-      usage.cacheReadTokens * price.cacheRead +
-      usage.cacheWriteTokens * price.cacheWrite) /
+    (usage.inputTokens * price.input + usage.outputTokens * price.output + usage.cacheReadTokens * price.cacheRead + usage.cacheWriteTokens * price.cacheWrite) /
     1_000_000;
-  return { output, usage };
+  return usage;
+}
+
+export function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    model: a.model === b.model ? a.model : `${a.model} + ${b.model}`,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+    costUsd: a.costUsd + b.costUsd,
+  };
+}
+
+/** One reviewer call over one chunk of the PR. */
+export function reviewWithClaude(args: { model: ModelId; effort: Effort; filesBlock: string; taskBlock: string; signal?: AbortSignal }) {
+  return structuredCall({
+    model: args.model,
+    effort: args.effort,
+    system: SYSTEM_PROMPT,
+    // File contents first and cached: a re-run on the same commit reuses them.
+    content: [
+      { type: "text", text: `<files>\n${args.filesBlock}\n</files>`, cache_control: { type: "ephemeral" } },
+      { type: "text", text: args.taskBlock },
+    ],
+    schema: ReviewOutput,
+    signal: args.signal,
+  });
+}
+
+/**
+ * Merge findings from several reviewers of one split PR. The orchestrator sees only the
+ * findings, never the code, and can only keep or drop them: it cannot invent or move one.
+ */
+export async function mergeFindings(args: {
+  model: ModelId;
+  prTitle: string;
+  summaries: string[];
+  findings: Finding[];
+  maxFindings: number;
+  signal?: AbortSignal;
+}): Promise<{ output: ReviewOutput; usage: Usage }> {
+  const listing = args.findings
+    .map((f, i) => `[${i}] ${f.severity} ${f.path}:${f.line} — ${f.title}\n${f.body}`)
+    .join("\n\n");
+  const { output, usage } = await structuredCall({
+    model: args.model,
+    effort: "medium",
+    system: MERGE_PROMPT,
+    content: [
+      {
+        type: "text",
+        text: `<pr_title>${args.prTitle}</pr_title>\n<reviewer_summaries>\n${args.summaries.join("\n---\n")}\n</reviewer_summaries>\n<candidates>\n${listing}\n</candidates>\nKeep at most ${args.maxFindings}.`,
+      },
+    ],
+    schema: MergeOutput,
+    signal: args.signal,
+  });
+  const seen = new Set<number>();
+  const kept = output.keep.filter((i) => Number.isInteger(i) && i >= 0 && i < args.findings.length && !seen.has(i) && seen.add(i));
+  return { output: { summary: output.summary, findings: kept.map((i) => args.findings[i]!) }, usage };
 }

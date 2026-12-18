@@ -27,3 +27,16 @@ describe("planContext", () => {
     expect(plan.files.map((f) => f.path)).toEqual(["src/y.py"]);
   });
 });
+
+describe("chunking", () => {
+  it("keeps small PRs in one chunk and splits big ones by directory", async () => {
+    const small = await planContext([file("src/a.ts", 10)], { budgetTokens: 20_000, ignore: [], fetchContent: async () => null });
+    expect(small.chunks).toHaveLength(1);
+    const files = Array.from({ length: 100 }, (_, i) => file(`${i % 2 ? "api" : "web"}/f${i}.ts`, 1_500));
+    const big = await planContext(files, { budgetTokens: 20_000, maxChunks: 4, ignore: [], fetchContent: async () => null });
+    expect(big.chunks.length).toBeGreaterThan(1);
+    expect(big.chunks.length).toBeLessThanOrEqual(5);
+    expect(big.totalFiles).toBe(100);
+    for (const chunk of big.chunks) expect(new Set(chunk.map((f) => f.path.split("/")[0])).size).toBeLessThanOrEqual(2);
+  });
+});
