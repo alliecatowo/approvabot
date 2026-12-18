@@ -1,4 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { oidcFederationProvider } from "@anthropic-ai/sdk/lib/credentials/oidc-federation";
+import { getVercelOidcToken } from "@vercel/functions/oidc";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { MODELS, type ModelId } from "./config.js";
@@ -43,7 +45,49 @@ export type Effort = "low" | "medium" | "high" | "xhigh";
 type ContentBlock = { type: "text"; text: string; cache_control?: { type: "ephemeral" } };
 
 let defaultClient: Anthropic | null = null;
-const client = () => (defaultClient ??= new Anthropic({ maxRetries: 2 }));
+const client = () => (defaultClient ??= makeClient());
+
+/**
+ * Prefer Workload Identity Federation: Vercel's OIDC token for this deployment is exchanged
+ * for a short-lived Anthropic token, so no Anthropic secret is stored anywhere. An
+ * ANTHROPIC_API_KEY in the environment is used only when federation isn't configured.
+ */
+export function makeClient(env: NodeJS.ProcessEnv = process.env): Anthropic {
+  const federation = federationConfig(env);
+  if (federation) {
+    return new Anthropic({
+      maxRetries: 2,
+      credentials: oidcFederationProvider({
+        identityTokenProvider: () => getVercelOidcToken(),
+        ...federation,
+        baseURL: env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com",
+        fetch,
+      }),
+    });
+  }
+  if (!env.ANTHROPIC_API_KEY) {
+    throw new ReviewError(
+      "No Anthropic credentials: set the ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_SERVICE_ACCOUNT_ID variables in Vercel (or, as a fallback, ANTHROPIC_API_KEY).",
+    );
+  }
+  return new Anthropic({ maxRetries: 2, apiKey: env.ANTHROPIC_API_KEY });
+}
+
+export function federationConfig(env: NodeJS.ProcessEnv) {
+  const federationRuleId = env.ANTHROPIC_FEDERATION_RULE_ID;
+  const organizationId = env.ANTHROPIC_ORGANIZATION_ID;
+  if (!federationRuleId || !organizationId) return null;
+  return {
+    federationRuleId,
+    organizationId,
+    serviceAccountId: env.ANTHROPIC_SERVICE_ACCOUNT_ID || undefined,
+    workspaceId: env.ANTHROPIC_WORKSPACE_ID || undefined,
+  };
+}
+
+export function credentialMode(env: NodeJS.ProcessEnv = process.env): "federation" | "api_key" | "none" {
+  return federationConfig(env) ? "federation" : env.ANTHROPIC_API_KEY ? "api_key" : "none";
+}
 
 async function structuredCall<T extends z.ZodType>(args: {
   model: ModelId;

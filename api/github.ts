@@ -1,5 +1,6 @@
 import { waitUntil } from "@vercel/functions";
 import { verify } from "@octokit/webhooks-methods";
+import { credentialMode } from "../src/claude.js";
 import { getApp } from "../src/github.js";
 import { runReview } from "../src/review.js";
 import { routeEvent } from "../src/webhook.js";
@@ -7,7 +8,13 @@ import { routeEvent } from "../src/webhook.js";
 export const MAX_DURATION_S = 300;
 
 export function GET() {
-  return new Response("ApprovaBot webhook endpoint. GitHub sends POSTs here.\n", { status: 200 });
+  // Health check: says which kinds of credentials are configured, never their values.
+  const status = {
+    endpoint: "ApprovaBot webhook; GitHub sends POSTs here",
+    github_app: Boolean(process.env.GITHUB_APP_ID && process.env.GITHUB_APP_PRIVATE_KEY && process.env.GITHUB_WEBHOOK_SECRET),
+    anthropic: credentialMode(),
+  };
+  return Response.json(status);
 }
 
 export async function POST(request: Request): Promise<Response> {

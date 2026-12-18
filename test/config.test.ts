@@ -22,3 +22,14 @@ describe("config", () => {
     expect(parseConfig(": : :").warning).toMatch(/Ignored/);
   });
 });
+
+import { credentialMode, federationConfig } from "../src/claude.js";
+describe("Anthropic credentials", () => {
+  it("prefers Workload Identity Federation and keeps the API key as fallback", () => {
+    const wif = { ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1", ANTHROPIC_ORGANIZATION_ID: "org", ANTHROPIC_SERVICE_ACCOUNT_ID: "svac_1" };
+    expect(credentialMode({ ...wif, ANTHROPIC_API_KEY: "k" })).toBe("federation");
+    expect(federationConfig(wif)).toEqual({ federationRuleId: "fdrl_1", organizationId: "org", serviceAccountId: "svac_1", workspaceId: undefined });
+    expect(credentialMode({ ANTHROPIC_API_KEY: "k" })).toBe("api_key");
+    expect(credentialMode({})).toBe("none");
+  });
+});

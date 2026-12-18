@@ -170,7 +170,9 @@ function explain(err: unknown, timedOut: boolean): string {
   const status = (err as { status?: number }).status;
   if (status === 529 || status === 503) return "Claude was overloaded and the retries ran out. Comment `@approvabot review` to try again.";
   if (status === 429) return "The Anthropic API rate limit was hit. Comment `@approvabot review` to try again later.";
-  if (status === 401) return "The Anthropic API key in Vercel is missing or invalid.";
+  if (status === 401) {
+    return "Anthropic rejected the credentials. With Workload Identity Federation, check that the federation rule matches this deployment's Vercel OIDC token; otherwise check ANTHROPIC_API_KEY in Vercel.";
+  }
   if (status === 403) return "GitHub refused an API call: the App may be missing a permission on this repository.";
   return `The review failed: ${(err as Error)?.message ?? String(err)}`.slice(0, 1000);
 }
