@@ -28,7 +28,7 @@ GitHub webhook ─▶ Vercel function ─▶ Vercel Sandbox: git clone + claude 
 
 ## Making its approval required
 
-In a repository ruleset (or branch protection) for your default branch, turn on **Require a pull request before merging**. Set **Required approvals** to 1 and turn on **Dismiss stale pull request approvals when new commits are pushed**. Pull requests from forks are never reviewed (their content could try to talk the reviewer into approving), so they still need a human approval.
+In a repository ruleset (or branch protection) for your default branch, turn on **Require a pull request before merging**. Set **Required approvals** to 1 and turn on **Dismiss stale pull request approvals when new commits are pushed**. Each push is reviewed fresh: if a new review no longer finds an earlier issue, ApprovaBot approves even if that old comment thread is still open. To make open threads block too, also turn on **Require conversation resolution before merging**. Pull requests from forks are never reviewed (their content could try to talk the reviewer into approving), so they still need a human approval.
 
 The sandbox holds no credentials. Its network can reach the Claude API and nothing else, and Vercel's network proxy adds the credentials on the way out. For the clone, that's a read-only GitHub token for that one repository. For the review, it's a short-lived Claude token. The pull request's code and the agent can never read either. The PR's own `.claude` settings, hooks and MCP servers are not loaded.
 
