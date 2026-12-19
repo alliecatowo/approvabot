@@ -21,11 +21,11 @@ The code is small on purpose:
 | --- | --- |
 | `api/github.ts` | Webhook endpoint: verifies the signature, routes the event, runs the review in the background |
 | `src/webhook.ts` | Which events start a review |
-| `src/review.ts` | One review: check run, context, Claude, posting |
-| `src/context.ts` | Chooses files within the token budget and splits big PRs |
-| `src/prompt.ts` | The reviewer and merge prompts |
-| `src/claude.ts` | Claude API calls (structured output, WIF credentials) |
-| `src/render.ts` | Ranking, dedupe, line anchoring, Markdown |
+| `src/review.ts` | One review: check run, tokens, sandbox, posting |
+| `src/sandbox.ts` | Runs Claude Code's `/code-review` in a Vercel Sandbox with locked-down network |
+| `src/anthropic.ts` | Short-lived Claude token through Workload Identity Federation |
+| `src/diff.ts` | Which lines of a diff can take an inline comment |
+| `src/render.ts` | Markdown for the review and comments |
 | `scripts/setup.mjs` | One-time GitHub App creation into Vercel env |
 
-Changes to the prompt should come with an example PR showing the effect.
+ApprovaBot deliberately uses Claude Code's review as it ships. Please don't add review prompts or tuning knobs here: if the review misses something, that belongs upstream in Claude Code.

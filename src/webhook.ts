@@ -4,7 +4,6 @@ export interface ReviewJob {
   owner: string;
   repo: string;
   pull: number;
-  force: boolean;
   trigger: string;
   /** Comment to acknowledge with a 👀 reaction. */
   commentId?: number;
@@ -34,24 +33,24 @@ export function routeEvent(event: string, payload: Payload, opts: { appId: numbe
       const pr = payload.pull_request;
       if (pr.head?.repo?.full_name !== pr.base?.repo?.full_name) return null; // forks: not yet
       if (pr.draft) return null;
-      return { ...base, pull: pr.number, force: false, trigger: `pull_request.${payload.action}` };
+      return { ...base, pull: pr.number, trigger: `pull_request.${payload.action}` };
     }
     case "issue_comment": {
       if (payload.action !== "created" || !payload.issue?.pull_request) return null;
       const c = payload.comment;
       if (c.user?.type === "Bot" || !TRUSTED.has(c.author_association)) return null;
       if (!mentionPattern(opts.slug).test(c.body ?? "")) return null;
-      return { ...base, pull: payload.issue.number, force: true, trigger: `@${opts.slug} review by ${c.user.login}`, commentId: c.id };
+      return { ...base, pull: payload.issue.number, trigger: `@${opts.slug} review by ${c.user.login}`, commentId: c.id };
     }
     case "check_run": {
       if (payload.action !== "rerequested" || payload.check_run?.app?.id !== opts.appId) return null;
       const pull = payload.check_run.pull_requests?.[0]?.number;
-      return pull ? { ...base, pull, force: true, trigger: "check run re-run" } : null;
+      return pull ? { ...base, pull, trigger: "check run re-run" } : null;
     }
     case "check_suite": {
       if (payload.action !== "rerequested" || payload.check_suite?.app?.id !== opts.appId) return null;
       const pull = payload.check_suite.pull_requests?.[0]?.number;
-      return pull ? { ...base, pull, force: true, trigger: "check suite re-run" } : null;
+      return pull ? { ...base, pull, trigger: "check suite re-run" } : null;
     }
     default:
       return null;

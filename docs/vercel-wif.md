@@ -13,7 +13,7 @@ Vercel function ── getVercelOidcToken() ──▶ JWT signed by oidc.vercel.
              short-lived Anthropic token ──▶ /v1/messages
 ```
 
-The SDK does the exchange and caches the token; the code is a few lines (`src/claude.ts`):
+The SDK does the exchange and caches the token; the code is a few lines (`src/anthropic.ts`):
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";

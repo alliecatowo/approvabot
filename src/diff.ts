@@ -41,32 +41,3 @@ export function parsePatch(patch: string | undefined | null): Anchors {
   }
   return anchors;
 }
-
-export function sameHunk(anchors: Anchors, start: number, end: number): boolean {
-  return anchors.rightHunks.some(([a, b]) => start >= a && end <= b);
-}
-
-/** Prefix each patch line with its new-file line number so the model can cite exact lines. */
-export function numberPatch(patch: string): string {
-  let oldLine = 0;
-  let newLine = 0;
-  const out: string[] = [];
-  for (const line of patch.split("\n")) {
-    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (header) {
-      oldLine = Number(header[1]);
-      newLine = Number(header[2]);
-      out.push(line);
-    } else if (line.startsWith("+")) {
-      out.push(`${String(newLine++).padStart(5)} ${line}`);
-    } else if (line.startsWith("-")) {
-      out.push(`${`L${oldLine++}`.padStart(5)} ${line}`);
-    } else if (line.startsWith("\\")) {
-      out.push(`      ${line}`);
-    } else {
-      oldLine++;
-      out.push(`${String(newLine++).padStart(5)} ${line}`);
-    }
-  }
-  return out.join("\n");
-}

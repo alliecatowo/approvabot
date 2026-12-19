@@ -1,6 +1,6 @@
 import { waitUntil } from "@vercel/functions";
 import { verify } from "@octokit/webhooks-methods";
-import { credentialMode } from "../src/claude.js";
+import { federationConfig } from "../src/anthropic.js";
 import { getApp } from "../src/github.js";
 import { runReview } from "../src/review.js";
 import { routeEvent } from "../src/webhook.js";
@@ -12,7 +12,7 @@ export function GET() {
   const status = {
     endpoint: "ApprovaBot webhook; GitHub sends POSTs here",
     github_app: Boolean(process.env.GITHUB_APP_ID && process.env.GITHUB_APP_PRIVATE_KEY && process.env.GITHUB_WEBHOOK_SECRET),
-    anthropic: credentialMode(),
+    anthropic: federationConfig(process.env) ? "federation" : "none",
   };
   return Response.json(status);
 }
@@ -40,23 +40,15 @@ export async function POST(request: Request): Promise<Response> {
 
   waitUntil(
     (async () => {
-      const octokit = await app.getInstallationOctokit(job.installationId);
       if (job.commentId) {
+        const octokit = await app.getInstallationOctokit(job.installationId);
         await octokit.rest.reactions
           .createForIssueComment({ owner: job.owner, repo: job.repo, comment_id: job.commentId, content: "eyes" })
           .catch(() => {});
       }
       const outcome = await runReview({
-        octokit,
-        appId,
-        slug,
-        owner: job.owner,
-        repo: job.repo,
-        pull: job.pull,
-        force: job.force,
-        trigger: job.trigger,
-        deadlineMs: started + (MAX_DURATION_S - 25) * 1000,
-        log,
+        app, installationId: job.installationId, slug, owner: job.owner, repo: job.repo, pull: job.pull,
+        trigger: job.trigger, deadlineMs: started + (MAX_DURATION_S - 15) * 1000, log,
       });
       log("done", outcome as unknown as Record<string, unknown>);
     })().catch((err) => log("unhandled error", { error: String(err?.stack ?? err) })),

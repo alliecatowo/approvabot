@@ -75,20 +75,14 @@ const server = createServer(async (req, res) => {
       if (url.searchParams.get("s") !== state) return void res.writeHead(403).end("Open the link printed by the setup script.");
       res.writeHead(200, { "content-type": "text/html" }).end(
         page(`<h1>Create ${esc(args.name)}</h1>
-<p>This creates a private GitHub App on your account whose webhook points at <code>${esc(appUrl)}</code>. Its private key and webhook secret go straight from GitHub into Vercel; you never see or copy them.</p>
+<p>This creates a private GitHub App on your account whose webhook points at <code>${esc(appUrl)}</code>. Its private key and webhook secret go straight from GitHub into Vercel; you never see or copy them. Claude access is set up separately with Workload Identity Federation (see docs/vercel-wif.md).</p>
 <form method="post" action="/start?s=${state}">
-<label>Anthropic API key <small>(optional if already set in Vercel; stored only as a Vercel secret)</small><br>
-<input type="password" name="anthropic" autocomplete="off" placeholder="sk-ant-…"></label>
 <button>Continue to GitHub</button></form>`),
       );
       return;
     }
     if (req.method === "POST" && url.pathname === "/start") {
       if (url.searchParams.get("s") !== state) return void res.writeHead(403).end();
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      const key = new URLSearchParams(raw).get("anthropic")?.trim();
-      if (key) await storeSecret("ANTHROPIC_API_KEY", key);
       res.writeHead(200, { "content-type": "text/html" }).end(
         page(`<p>Opening GitHub…</p><form id="f" method="post" action="${ghNew}?state=${state}">
 <input type="hidden" name="manifest" value="${esc(JSON.stringify(manifest))}"><noscript><button>Continue</button></noscript></form>
