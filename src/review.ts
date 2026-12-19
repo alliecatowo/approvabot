@@ -34,6 +34,8 @@ export async function runReview(req: ReviewRequest) {
   const complete = (conclusion: "success" | "neutral", title: string, summary: string) =>
     octokit.rest.checks.update({ owner, repo, check_run_id: Number(check.id), status: "completed", conclusion, output: { title, summary } });
 
+  // Set once the review is on the PR, so a later failure isn't reported as "nothing submitted".
+  let submitted: { event: "APPROVE" | "REQUEST_CHANGES"; findings: number } | undefined;
   try {
     const [{ data: compare }, files, readToken, claudeToken] = await Promise.all([
       octokit.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${pr.base.sha}...${headSha}`, per_page: 1 }),
@@ -93,6 +95,7 @@ export async function runReview(req: ReviewRequest) {
       if ((err as { status?: number }).status !== 422 || !comments.length) throw err;
       await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant) });
     }
+    submitted = { event, findings: findings.length };
     // A push can land between the check above and the review: then this approval is of an
     // older commit, so withdraw it (the newer push gets its own review).
     if (event === "APPROVE") await dismissStaleApprovals(octokit, owner, repo, pull, req.slug, log);
@@ -106,7 +109,12 @@ export async function runReview(req: ReviewRequest) {
     return { status: "reviewed" as const, findings: findings.length };
   } catch (err) {
     const reason = String((err as Error)?.message ?? err).slice(0, 1000);
-    log("review error", { error: reason });
+    log("review error", { error: reason, submitted: submitted?.event });
+    if (submitted) {
+      const what = submitted.event === "APPROVE" ? "Approved" : "Changes requested";
+      await complete("neutral", `${what}, but cleanup failed`, `${reason}\n\nThe review was submitted, but a step after it failed. Comment \`@approvabot review\` to run it again.`).catch(() => {});
+      return { status: "reviewed" as const, findings: submitted.findings };
+    }
     await complete("neutral", "Review did not complete", `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
     return { status: "errored" as const, reason };
   }

@@ -34,7 +34,7 @@ const scopeArgs = args.scope ? ["--scope", args.scope] : [];
 const manifest = {
   name: args.name,
   url: appUrl,
-  description: "Advisory pull request reviews by Claude. Comments only; never blocks, approves or merges.",
+  description: "Pull request reviews by Claude. Approves or requests changes; never pushes or merges.",
   hook_attributes: { url: `${appUrl}/api/github`, active: true },
   redirect_url: `${local}/callback`,
   public: false,

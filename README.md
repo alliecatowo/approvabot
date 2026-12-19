@@ -32,6 +32,8 @@ In a repository ruleset (or branch protection) for your default branch, turn on 
 
 GitHub counts an approval only from someone with write access, so the App asks for **Contents: Read and write**. ApprovaBot never pushes or merges with it. The token it mints for the sandbox's clone is narrowed to read-only on the one repository. Pull requests from forks are never reviewed (their content could try to talk the reviewer into approving), so they still need a human approval.
 
+**Upgrading an App created with Contents: read:** in the App's settings, under **Permissions & events**, set **Contents** to **Read and write**. Then accept the new permission on each installation (**Settings → Applications → Installed GitHub Apps → Configure**). Until you accept it, ApprovaBot's approvals don't count toward required reviews.
+
 The sandbox holds no credentials. Its network can reach the Claude API and nothing else, and Vercel's network proxy adds the credentials on the way out. For the clone, that's a read-only GitHub token for that one repository. For the review, it's a short-lived Claude token. The pull request's code and the agent can never read either. The PR's own `.claude` settings, hooks and MCP servers are not loaded.
 
 ## Running your own
