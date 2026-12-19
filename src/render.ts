@@ -25,9 +25,12 @@ export function header(stats: Stats, issues: number): string {
   return `**ApprovaBot** · ${what} · reviewed ${stats.files} file${stats.files === 1 ? "" : "s"} (+${stats.additions}/−${stats.deletions}) at \`${stats.headSha.slice(0, 7)}\``;
 }
 
-export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen = 0): string {
+export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Finding[] = []): string {
   const lines = [header(stats, findings.length), "", result.summary.trim()];
-  if (stillOpen) lines.push("", `${stillOpen} important issue${stillOpen === 1 ? "" : "s"} from an earlier review ${stillOpen === 1 ? "is" : "are"} still unresolved.`);
+  if (stillOpen.length) {
+    lines.push("", `Still unresolved from an earlier review, and still blocking:`);
+    for (const f of stillOpen) lines.push(`- \`${f.path}:${f.line}\` — ${f.title}`);
+  }
   if (inBody.length) {
     lines.push("");
     for (const f of inBody) lines.push(`- **${LABEL[f.severity] ?? f.severity}** \`${f.path}:${f.line}\` — ${f.title}: ${f.body.trim().replace(/\n+/g, " ")}`);

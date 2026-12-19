@@ -54,14 +54,16 @@ export async function runReview(req: ReviewRequest) {
       baseSha: compare.merge_base_commit.sha,
       claudeToken,
       deadlineMs: req.deadlineMs,
-      openComments: open,
+      openComments: open.map((c) => `${c.path}:${c.line} ${c.title}`),
     });
 
     const stats: Stats = {
       headSha, files: files.length,
       additions: files.reduce((n, f) => n + f.additions, 0), deletions: files.reduce((n, f) => n + f.deletions, 0),
     };
-    const all = sortFindings(result.findings);
+    // Trust "already open" only where the bot really has an open comment on that file.
+    const openPaths = new Set(open.map((c) => c.path));
+    const all = sortFindings(result.findings).map((f) => ({ ...f, already_open: Boolean(f.already_open && openPaths.has(f.path)) }));
     // The verdict counts every important finding in this review, including ones already
     // commented on; only new findings are posted again.
     const blocking = all.filter((f) => f.severity === "important");
@@ -80,7 +82,7 @@ export async function runReview(req: ReviewRequest) {
 
     const base = { owner, repo, pull_number: pull, commit_id: headSha, event };
     const body = findings.length || blocking.length
-      ? reviewBody(result, findings, inBody, stats, blocking.length - blocking.filter((f) => !f.already_open).length)
+      ? reviewBody(result, findings, inBody, stats, blocking.filter((f) => f.already_open))
       : cleanBody(stats);
     const comments = inline.map((f) => ({ path: f.path, line: f.line, side: "RIGHT" as const, body: commentBody(f) }));
     try {
@@ -88,7 +90,7 @@ export async function runReview(req: ReviewRequest) {
     } catch (err) {
       // GitHub rejects the whole review if it can't place one comment; keep every finding in the body instead.
       if ((err as { status?: number }).status !== 422 || !comments.length) throw err;
-      await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, 0) });
+      await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, blocking.filter((f) => f.already_open)) });
     }
 
     const title = event === "APPROVE"
@@ -112,11 +114,11 @@ const THREADS = `query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$
 async function openBotComments(octokit: Octokit, owner: string, repo: string, pr: number, slug: string) {
   type Thread = { isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { nodes: Array<{ author: { login: string } | null; body: string }> } };
   const data: { repository: { pullRequest: { reviewThreads: { nodes: Thread[] } } } } = await octokit.graphql(THREADS, { owner, repo, pr });
-  const open: string[] = [];
+  const open: Array<{ path: string; line: number | string; title: string }> = [];
   for (const t of data.repository.pullRequest.reviewThreads.nodes) {
     const first = t.comments.nodes[0];
     const title = first && first.author?.login === slug ? titleOf(first.body) : null;
-    if (!t.isResolved && title) open.push(`${t.path}:${t.line ?? t.originalLine ?? "?"} ${title}`);
+    if (!t.isResolved && title) open.push({ path: t.path, line: t.line ?? t.originalLine ?? "?", title });
   }
   return open;
 }
@@ -133,7 +135,8 @@ export function verdict(findings: Finding[]): "APPROVE" | "REQUEST_CHANGES" {
 async function dismissStaleApprovals(octokit: Octokit, owner: string, repo: string, pull: number, slug: string, headSha: string, log: NonNullable<ReviewRequest["log"]>) {
   const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo, pull_number: pull, per_page: 100 });
   for (const r of reviews) {
-    if (r.user?.login !== slug || r.state !== "APPROVED" || r.commit_id === headSha) continue;
+    // REST names the bot "<slug>[bot]"; GraphQL uses the bare slug.
+    if (r.user?.login !== `${slug}[bot]` || r.state !== "APPROVED" || r.commit_id === headSha) continue;
     await octokit.rest.pulls
       .dismissReview({ owner, repo, pull_number: pull, review_id: Number(r.id), message: "New commits were pushed; ApprovaBot is reviewing them again.", event: "DISMISS" })
       .catch((err: unknown) => log("could not dismiss stale approval", { review: r.id, status: (err as { status?: number }).status }));
