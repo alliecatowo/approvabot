@@ -22,7 +22,7 @@ If you cannot use GitHub's form, email me@allisons.dev with the subject `[approv
 
 - Webhooks are verified with `X-Hub-Signature-256` before anything else runs.
 - Pull request code is cloned only into a Vercel Sandbox microVM, which can reach the Claude API and nothing else. Claude Code there can only read and search; it cannot edit files or use the web, and the PR's own `.claude` settings, hooks and MCP servers are not loaded.
-- No credential enters the sandbox. Vercel's network proxy adds a read-only, single-repository GitHub token for the clone and a short-lived Claude token for the review on the way out. The review is posted by the function with its own token, outside the sandbox.
+- No credential enters the sandbox. Vercel's network proxy adds a read-only, single-repository GitHub token for the clone and a short-lived Claude token for the review on the way out. The review is posted by the function with its own token, outside the sandbox. The App holds Contents: write only because GitHub counts approvals only from writers; nothing in ApprovaBot pushes, and that permission never reaches the sandbox.
 - The bot approves only after a completed review with no important findings; errors, timeouts and superseded runs submit no review. It dismisses its own approvals of older commits and never merges. Fork pull requests are never reviewed, so outside content cannot talk it into an approval.
 - Re-runs by comment are accepted only from owners, members and collaborators.
 - Pull requests from forks are not reviewed.

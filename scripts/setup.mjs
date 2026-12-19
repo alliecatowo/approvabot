@@ -38,7 +38,9 @@ const manifest = {
   hook_attributes: { url: `${appUrl}/api/github`, active: true },
   redirect_url: `${local}/callback`,
   public: false,
-  default_permissions: { checks: "write", contents: "read", pull_requests: "write", issues: "write", metadata: "read" },
+  // contents: write is what makes the App's approvals count toward required reviews.
+  // ApprovaBot never pushes: the only token it hands to the sandbox is narrowed to contents: read.
+  default_permissions: { checks: "write", contents: "write", pull_requests: "write", issues: "write", metadata: "read" },
   default_events: ["pull_request", "issue_comment", "check_run", "check_suite"],
 };
 
