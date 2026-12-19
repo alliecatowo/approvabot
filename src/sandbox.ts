@@ -14,12 +14,12 @@ export interface Finding {
   severity: "important" | "pre-existing" | "nit";
   title: string;
   body: string;
-  /** An unresolved comment from an earlier run already covers it: counts toward the verdict, isn't posted again. */
-  already_open?: boolean;
 }
 export interface ReviewResult {
   summary: string;
   findings: Finding[];
+  /** Numbers (1-based) of the earlier open comments that are still a problem. */
+  still_open: number[];
   /** Claude Code's review as it wrote it. */
   report?: string;
   /** What both Claude Code runs cost, as Claude Code reports it. */
@@ -41,13 +41,17 @@ const SCHEMA = {
           severity: { type: "string", enum: ["important", "pre-existing", "nit"] },
           title: { type: "string", description: "One-line statement of the problem" },
           body: { type: "string", description: "Why it is a problem and how to fix it" },
-          already_open: { type: "boolean", description: "True if an open comment from an earlier review already describes this same problem" },
         },
-        required: ["path", "line", "severity", "title", "body", "already_open"],
+        required: ["path", "line", "severity", "title", "body"],
       },
     },
+    still_open: {
+      type: "array",
+      items: { type: "integer" },
+      description: "Numbers of the earlier open comments whose problem is still present at this commit",
+    },
   },
-  required: ["summary", "findings"],
+  required: ["summary", "findings", "still_open"],
 };
 
 /**
@@ -165,9 +169,11 @@ export function restatePrompt(openComments: string[]): string {
   if (openComments.length) {
     lines.push(
       "",
-      "These comments from an earlier review are still open on the pull request. Set already_open to true for any finding that describes the same problem as one of them, even if worded differently; otherwise false. Do not add findings for open comments you did not report again:",
-      ...openComments.map((c) => `- ${c}`),
+      "These comments from an earlier review are still open on the pull request. Check each against the code at this commit. In still_open, list the number of every comment whose problem is still present; leave out only those that are fixed. Leave out of findings anything one of these comments already covers.",
+      ...openComments.map((c, i) => `${i + 1}. ${c}`),
     );
+  } else {
+    lines.push("Return an empty still_open list.");
   }
   return lines.join("\n");
 }
@@ -202,5 +208,9 @@ export function parseResult(stdout: string, exitCode: number | null, stderr = ""
     throw new Error(`Claude Code did not finish the review: ${String(json?.result ?? stderr).slice(0, 500)}`);
   }
   const out = json.structured_output;
-  return { summary: String(out.summary ?? ""), findings: Array.isArray(out.findings) ? out.findings : [] };
+  return {
+    summary: String(out.summary ?? ""),
+    findings: Array.isArray(out.findings) ? out.findings : [],
+    still_open: Array.isArray(out.still_open) ? out.still_open.filter((n) => Number.isInteger(n)) : [],
+  };
 }

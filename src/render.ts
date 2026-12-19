@@ -18,6 +18,8 @@ export function commentBody(f: Finding): string {
 }
 
 /** The first line of a comment we posted, used to avoid repeating a finding that is still open. */
+export const isImportant = (body: string) => body.startsWith(`**${LABEL.important}**`);
+
 export const titleOf = (body: string) => /^\*\*[^*]+\*\* — (.+)$/m.exec(body)?.[1]?.trim() ?? null;
 
 export function header(stats: Stats, issues: number): string {
@@ -25,7 +27,7 @@ export function header(stats: Stats, issues: number): string {
   return `**ApprovaBot** · ${what} · reviewed ${stats.files} file${stats.files === 1 ? "" : "s"} (+${stats.additions}/−${stats.deletions}) at \`${stats.headSha.slice(0, 7)}\``;
 }
 
-export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Finding[] = []): string {
+export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Array<{ path: string; line: number | string; title: string }> = []): string {
   const lines = [header(stats, findings.length), "", result.summary.trim()];
   if (stillOpen.length) {
     lines.push("", `Still unresolved from an earlier review, and still blocking:`);

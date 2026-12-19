@@ -11,7 +11,7 @@ ApprovaBot is a GitHub App that runs Claude Code's own `/code-review` on your pu
 - Same-repository pull requests, when they are opened, pushed to, reopened or marked ready for review. Drafts and forks are skipped.
 - On demand: comment `@approvabot review` (owners, members and collaborators), or re-run the **ApprovaBot** check.
 
-A re-run does not repeat comments that are still unresolved on the PR.
+A re-run does not repeat comments that are still unresolved on the PR, and it resolves the ones that are fixed.
 
 ## How it works
 
@@ -24,11 +24,11 @@ GitHub webhook ─▶ Vercel function ─▶ Vercel Sandbox: git clone + claude 
 1. The webhook signature is verified, the request is answered at once, and the review runs in the background.
 2. A [Vercel Sandbox](https://vercel.com/docs/sandbox) (a throwaway microVM) clones the PR head and installs a pinned Claude Code.
 3. Claude Code runs its built-in `/code-review` on **claude-sonnet-5-5** over the PR's commits. It reads the repository itself and follows the repo's `CLAUDE.md` and `REVIEW.md`, as it would on your machine. It can only read and search: no edits, no web. In the same session it then restates its findings as JSON.
-4. The function, not the sandbox, submits one review on the exact commit it reviewed: inline comments on changed lines, anything else in the body. It is APPROVE when nothing important was found, and REQUEST_CHANGES otherwise. Important findings still unresolved from an earlier run keep blocking, but they aren't posted again. Before each run, ApprovaBot dismisses its own approvals of older commits. The **ApprovaBot** check shows the outcome and never fails.
+4. The function, not the sandbox, submits one review on the exact commit it reviewed: inline comments on changed lines, anything else in the body. It is APPROVE when nothing important was found, and REQUEST_CHANGES otherwise. Each run also checks ApprovaBot's earlier open comments against the new code. Those still present keep blocking if they are important and aren't posted again. Those that are fixed get a reply saying so and are resolved. Before each run, ApprovaBot dismisses its own approvals of older commits. The **ApprovaBot** check shows the outcome and never fails.
 
 ## Making its approval required
 
-In a repository ruleset (or branch protection) for your default branch, turn on **Require a pull request before merging**. Set **Required approvals** to 1 and turn on **Dismiss stale pull request approvals when new commits are pushed**. Each push is reviewed fresh: if a new review no longer finds an earlier issue, ApprovaBot approves even if that old comment thread is still open. To make open threads block too, also turn on **Require conversation resolution before merging**.
+In a repository ruleset (or branch protection) for your default branch, turn on **Require a pull request before merging**. Set **Required approvals** to 1 and turn on **Dismiss stale pull request approvals when new commits are pushed**. Optionally, turn on **Require conversation resolution before merging** so that a human has to resolve any thread ApprovaBot left open.
 
 GitHub counts an approval only from someone with write access, so the App asks for **Contents: Read and write**. ApprovaBot never pushes or merges with it. The token it mints for the sandbox's clone is narrowed to read-only on the one repository. Pull requests from forks are never reviewed (their content could try to talk the reviewer into approving), so they still need a human approval.
 

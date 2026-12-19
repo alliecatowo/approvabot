@@ -1,7 +1,7 @@
 import type { App } from "octokit";
 import { claudeAccessToken } from "./anthropic.js";
 import { parsePatch } from "./diff.js";
-import { cleanBody, commentBody, reviewBody, sortFindings, titleOf, type Stats } from "./render.js";
+import { cleanBody, commentBody, isImportant, reviewBody, sortFindings, titleOf, type Stats } from "./render.js";
 import { reviewInSandbox, type Finding } from "./sandbox.js";
 
 export const CHECK_NAME = "ApprovaBot";
@@ -45,8 +45,8 @@ export async function runReview(req: ReviewRequest) {
       claudeAccessToken(),
     ]);
 
-    await dismissStaleApprovals(octokit, owner, repo, pull, req.slug, headSha, log);
-    const open = await openBotComments(octokit, owner, repo, pull, req.slug);
+    await dismissStaleApprovals(octokit, owner, repo, pull, req.slug, log);
+    const open = await openBotThreads(octokit, owner, repo, pull, req.slug);
     const result = await reviewInSandbox({
       repoUrl: `https://github.com/${owner}/${repo}.git`,
       readToken,
@@ -61,14 +61,14 @@ export async function runReview(req: ReviewRequest) {
       headSha, files: files.length,
       additions: files.reduce((n, f) => n + f.additions, 0), deletions: files.reduce((n, f) => n + f.deletions, 0),
     };
-    // Trust "already open" only where the bot really has an open comment on that file.
-    const openPaths = new Set(open.map((c) => c.path));
-    const all = sortFindings(result.findings).map((f) => ({ ...f, already_open: Boolean(f.already_open && openPaths.has(f.path)) }));
-    // The verdict counts every important finding in this review, including ones already
-    // commented on; only new findings are posted again.
-    const blocking = all.filter((f) => f.severity === "important");
-    const findings = all.filter((f) => !f.already_open);
-    const event = verdict(all);
+    // Earlier comments are either still a problem (and keep blocking if important) or fixed
+    // (and the bot resolves them, visibly). Nothing drops out silently.
+    const stillOpen = new Set(result.still_open);
+    const persisting = open.filter((_, i) => stillOpen.has(i + 1));
+    const fixed = open.filter((_, i) => !stillOpen.has(i + 1));
+    const findings = sortFindings(result.findings);
+    const event = verdict(findings, persisting);
+    const blocking = findings.filter((f) => f.severity === "important").length + persisting.filter((c) => c.important).length;
 
     const anchors = new Map(files.map((f) => [f.filename, parsePatch(f.patch).right]));
     const inline = findings.filter((f) => anchors.get(f.path)?.has(f.line));
@@ -81,8 +81,9 @@ export async function runReview(req: ReviewRequest) {
     }
 
     const base = { owner, repo, pull_number: pull, commit_id: headSha, event };
-    const body = findings.length || blocking.length
-      ? reviewBody(result, findings, inBody, stats, blocking.filter((f) => f.already_open))
+    const persistingImportant = persisting.filter((c) => c.important);
+    const body = findings.length || persistingImportant.length
+      ? reviewBody(result, findings, inBody, stats, persistingImportant)
       : cleanBody(stats);
     const comments = inline.map((f) => ({ path: f.path, line: f.line, side: "RIGHT" as const, body: commentBody(f) }));
     try {
@@ -90,49 +91,79 @@ export async function runReview(req: ReviewRequest) {
     } catch (err) {
       // GitHub rejects the whole review if it can't place one comment; keep every finding in the body instead.
       if ((err as { status?: number }).status !== 422 || !comments.length) throw err;
-      await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, blocking.filter((f) => f.already_open)) });
+      await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant) });
     }
+    await resolveFixed(octokit, owner, repo, pull, fixed, headSha, log);
 
     const title = event === "APPROVE"
       ? findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
-      : `Changes requested: ${blocking.length} important issue${blocking.length === 1 ? "" : "s"}`;
+      : `Changes requested: ${blocking} important issue${blocking === 1 ? "" : "s"}`;
     await complete(event === "APPROVE" ? "success" : "neutral", title, result.summary || title);
-    log("reviewed", { event, findings: findings.length, blocking: blocking.length, inline: inline.length, open: open.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
+    log("reviewed", { event, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
     return { status: "reviewed" as const, findings: findings.length };
   } catch (err) {
     const reason = String((err as Error)?.message ?? err).slice(0, 1000);
     log("review error", { error: reason });
-    await complete("neutral", "Review did not complete", `${reason}\n\nThis check is advisory and never blocks merging. Comment \`@approvabot review\` to try again.`).catch(() => {});
+    await complete("neutral", "Review did not complete", `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
     return { status: "errored" as const, reason };
   }
 }
 
-const THREADS = `query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
-  reviewThreads(first:100){nodes{isResolved path line originalLine comments(first:1){nodes{author{login} body}}}}}}}`;
+const THREADS = `query($owner:String!,$repo:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:1){nodes{databaseId author{login} body}}}}}}}`;
 
-/** The bot's own unresolved review comments, so a re-run doesn't repeat what is already on the PR. */
-async function openBotComments(octokit: Octokit, owner: string, repo: string, pr: number, slug: string) {
-  type Thread = { isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { nodes: Array<{ author: { login: string } | null; body: string }> } };
-  const data: { repository: { pullRequest: { reviewThreads: { nodes: Thread[] } } } } = await octokit.graphql(THREADS, { owner, repo, pr });
-  const open: Array<{ path: string; line: number | string; title: string }> = [];
-  for (const t of data.repository.pullRequest.reviewThreads.nodes) {
-    const first = t.comments.nodes[0];
-    const title = first && first.author?.login === slug ? titleOf(first.body) : null;
-    if (!t.isResolved && title) open.push({ path: t.path, line: t.line ?? t.originalLine ?? "?", title });
-  }
+export interface OpenThread { id: string; commentId: number; path: string; line: number | string; title: string; important: boolean }
+
+/** The bot's own unresolved review threads. */
+async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr: number, slug: string): Promise<OpenThread[]> {
+  type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { nodes: Array<{ databaseId: number; author: { login: string } | null; body: string }> } };
+  type Page = { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: Thread[] } } } };
+  const open: OpenThread[] = [];
+  let after: string | null = null;
+  do {
+    const data: Page = await octokit.graphql(THREADS, { owner, repo, pr, after });
+    const page = data.repository.pullRequest.reviewThreads;
+    for (const t of page.nodes) {
+      const first = t.comments.nodes[0];
+      const title = first && first.author?.login === slug ? titleOf(first.body) : null;
+      if (!t.isResolved && title) {
+        open.push({ id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body) });
+      }
+    }
+    after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+  } while (after);
   return open;
 }
 
-/** APPROVE only when this review found nothing important. Errors never reach here, so they never approve. */
-export function verdict(findings: Finding[]): "APPROVE" | "REQUEST_CHANGES" {
-  return findings.some((f) => f.severity === "important") ? "REQUEST_CHANGES" : "APPROVE";
+/** Resolve the bot's own threads that the new review found fixed, saying so in the thread. */
+async function resolveFixed(octokit: Octokit, owner: string, repo: string, pull: number, fixed: OpenThread[], headSha: string, log: NonNullable<ReviewRequest["log"]>) {
+  for (const t of fixed) {
+    try {
+      await octokit.rest.pulls.createReplyForReviewComment({ owner, repo, pull_number: pull, comment_id: t.commentId, body: `Looks fixed at \`${headSha.slice(0, 7)}\`, so ApprovaBot resolved this. Reopen it if not.` });
+      await octokit.graphql(`mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}`, { id: t.id });
+    } catch (err) {
+      log("could not resolve thread", { thread: t.id, status: (err as { status?: number }).status });
+    }
+  }
+}
+
+/**
+ * APPROVE only when this review found nothing important and no earlier important comment is
+ * still a problem. Errors never reach here, so they never approve.
+ */
+export function verdict(findings: Finding[], persisting: Array<{ important: boolean }> = []): "APPROVE" | "REQUEST_CHANGES" {
+  return findings.some((f) => f.severity === "important") || persisting.some((c) => c.important) ? "REQUEST_CHANGES" : "APPROVE";
 }
 
 /**
  * Withdraw this bot's approvals of earlier commits, so an approval never outlives the code
  * it approved, even where the repository doesn't dismiss stale approvals itself.
  */
-async function dismissStaleApprovals(octokit: Octokit, owner: string, repo: string, pull: number, slug: string, headSha: string, log: NonNullable<ReviewRequest["log"]>) {
+async function dismissStaleApprovals(octokit: Octokit, owner: string, repo: string, pull: number, slug: string, log: NonNullable<ReviewRequest["log"]>) {
+  // Compare with the PR's head now, not this run's commit: an older run must never dismiss
+  // an approval of a newer push.
+  const { data: current } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
+  const headSha = current.head.sha;
   const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo, pull_number: pull, per_page: 100 });
   for (const r of reviews) {
     // REST names the bot "<slug>[bot]"; GraphQL uses the bare slug.
