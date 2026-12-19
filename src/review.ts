@@ -93,6 +93,9 @@ export async function runReview(req: ReviewRequest) {
       if ((err as { status?: number }).status !== 422 || !comments.length) throw err;
       await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant) });
     }
+    // A push can land between the check above and the review: then this approval is of an
+    // older commit, so withdraw it (the newer push gets its own review).
+    if (event === "APPROVE") await dismissStaleApprovals(octokit, owner, repo, pull, req.slug, log);
     await resolveFixed(octokit, owner, repo, pull, fixed, headSha, log);
 
     const title = event === "APPROVE"
