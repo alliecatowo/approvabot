@@ -1,8 +1,8 @@
 # ApprovaBot
 
-Advisory pull request reviews by Claude, posted as **approvabot[bot]**.
+Pull request reviews by Claude that count, posted as **approvabot[bot]**.
 
-ApprovaBot is a GitHub App that runs Claude Code's own `/code-review` on your pull requests. Nothing is custom: no prompt of ours, no config file, no finding caps. It posts the review as a `COMMENT` with inline comments on the lines that matter. It never blocks, approves or merges, and a clean PR gets a one-line "no issues found" review, so you can always tell that it ran.
+ApprovaBot is a GitHub App that runs Claude Code's own `/code-review` on your pull requests. Nothing is custom: no prompt of ours, no config file, no finding caps. It posts inline comments on the lines that matter, and the review counts: **APPROVE** when Claude Code finds nothing important, **REQUEST_CHANGES** when it does. Nits and pre-existing bugs are reported but don't block. A review that fails or times out submits nothing, so it never approves. ApprovaBot never merges.
 
 <!-- screenshots -->
 
@@ -11,20 +11,28 @@ ApprovaBot is a GitHub App that runs Claude Code's own `/code-review` on your pu
 - Same-repository pull requests, when they are opened, pushed to, reopened or marked ready for review. Drafts and forks are skipped.
 - On demand: comment `@approvabot review` (owners, members and collaborators), or re-run the **ApprovaBot** check.
 
-A re-run does not repeat comments that are still unresolved on the PR.
+A re-run does not repeat comments that are still unresolved on the PR, and it resolves the ones that are fixed.
 
 ## How it works
 
 ```
 GitHub webhook ─▶ Vercel function ─▶ Vercel Sandbox: git clone + claude -p "/code-review base..head"
                         ▲                                   │
-                        └── COMMENT review + check run ◀────┘ findings
+                        └── APPROVE / REQUEST_CHANGES ◀────┘ findings
 ```
 
 1. The webhook signature is verified, the request is answered at once, and the review runs in the background.
 2. A [Vercel Sandbox](https://vercel.com/docs/sandbox) (a throwaway microVM) clones the PR head and installs a pinned Claude Code.
 3. Claude Code runs its built-in `/code-review` on **claude-sonnet-5-5** over the PR's commits. It reads the repository itself and follows the repo's `CLAUDE.md` and `REVIEW.md`, as it would on your machine. It can only read and search: no edits, no web. In the same session it then restates its findings as JSON.
-4. The function, not the sandbox, posts one `COMMENT` review on the exact commit it reviewed: inline comments on changed lines, anything else in the review body. The **ApprovaBot** check concludes `success` (no issues) or `neutral` (issues, or an error with a plain reason). It never fails.
+4. The function, not the sandbox, submits one review on the exact commit it reviewed: inline comments on changed lines, anything else in the body. It is APPROVE when nothing important was found, and REQUEST_CHANGES otherwise. Each run also checks ApprovaBot's earlier open comments against the new code. Those still present keep blocking if they are important and aren't posted again. Those that are fixed get a reply saying so and are resolved. Before each run, ApprovaBot dismisses its own approvals of older commits. The **ApprovaBot** check shows the outcome and never fails.
+
+## Making its approval required
+
+In a repository ruleset (or branch protection) for your default branch, turn on **Require a pull request before merging**. Set **Required approvals** to 1 and turn on **Dismiss stale pull request approvals when new commits are pushed**. Optionally, turn on **Require conversation resolution before merging** so that a human has to resolve any thread ApprovaBot left open.
+
+GitHub counts an approval only from someone with write access, so the App asks for **Contents: Read and write**. ApprovaBot never pushes or merges with it. The token it mints for the sandbox's clone is narrowed to read-only on the one repository. Pull requests from forks are never reviewed (their content could try to talk the reviewer into approving), so they still need a human approval.
+
+**Upgrading an App created with Contents: read:** in the App's settings, under **Permissions & events**, set **Contents** to **Read and write**. Then accept the new permission on each installation (**Settings → Applications → Installed GitHub Apps → Configure**). Until you accept it, ApprovaBot's approvals don't count toward required reviews.
 
 The sandbox holds no credentials. Its network can reach the Claude API and nothing else, and Vercel's network proxy adds the credentials on the way out. For the clone, that's a read-only GitHub token for that one repository. For the review, it's a short-lived Claude token. The pull request's code and the agent can never read either. The PR's own `.claude` settings, hooks and MCP servers are not loaded.
 
