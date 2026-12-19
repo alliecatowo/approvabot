@@ -53,7 +53,7 @@ ApprovaBot runs on Vercel Functions. The GitHub App's private key and webhook se
 
 1. Deploy: `vercel link` and `vercel deploy --prod`.
 2. Create the GitHub App: `node scripts/setup.mjs --url https://<your-deployment>`. It opens a local page that creates the App from a manifest; GitHub hands the credentials to the script, which stores them straight into Vercel and redeploys.
-3. In the Claude Console, under **Workload identity**, add a Custom OIDC issuer `https://oidc.vercel.com/<team-slug>` and a rule matching subject `owner:<team-slug>:project:<project>:environment:production`, audience `https://vercel.com/<team-slug>`. Set `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` in Vercel. (An `ANTHROPIC_API_KEY` works as a fallback.)
+3. In the Claude Console, under **Workload identity**, add a Custom OIDC issuer `https://oidc.vercel.com/<team-slug>` and a rule matching subject `owner:<team-slug>:project:<project>:environment:production`, audience `https://vercel.com/<team-slug>`. Set `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` in Vercel. (An `ANTHROPIC_API_KEY` works as a fallback.) Details and troubleshooting: [docs/vercel-wif.md](docs/vercel-wif.md).
 4. Install the App on your repositories.
 
 `GET /api/github` reports which credentials are configured, never their values.
