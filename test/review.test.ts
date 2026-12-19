@@ -8,7 +8,7 @@ const stats = { headSha: "abcdef1234", files: 2, additions: 10, deletions: 1 };
 describe("parseResult", () => {
   it("reads Claude Code's structured output", () => {
     const out = JSON.stringify({ type: "result", is_error: false, structured_output: { summary: "ok", findings: [f()], earlier: [] } });
-    expect(parseResult(out, 0)).toEqual({ summary: "ok", findings: [f()], still_open: [] });
+    expect(parseResult(out, 0)).toEqual({ summary: "ok", findings: [f()], still_open: [], withdrawn: [] });
   });
   const parse = (earlier: unknown, findings: unknown[] = []) =>
     parseResult(JSON.stringify({ structured_output: { summary: "", findings, earlier } }), 0, "", 2);
@@ -16,6 +16,7 @@ describe("parseResult", () => {
   const open = (n: unknown) => ({ n, status: "still_open" });
   it("requires one answer for every earlier comment", () => {
     expect(parse([open(2), fixed(1)]).still_open).toEqual([2]);
+    expect(parse([{ n: 1, status: "withdrawn" }, open(2)])).toMatchObject({ still_open: [2], withdrawn: [1] });
     const bad = [undefined, "1", [], [fixed(1)], [fixed(1), fixed(1)], [fixed(1), fixed(3)], [fixed(1), fixed("2")], [fixed(1), { n: 2, status: "maybe" }], [fixed(1), null], [fixed(1), fixed(2), open(2)]];
     for (const earlier of bad) expect(() => parse(earlier)).toThrow(/did not answer each/);
   });
@@ -52,6 +53,25 @@ describe("restatePrompt", () => {
   it("lists still-open comments so a re-run doesn't repeat them", () => {
     expect(restatePrompt([])).toContain("empty earlier list");
     expect(restatePrompt(["src/a.py:20 `x` is never called"])).toContain("1. src/a.py:20 `x` is never called");
+  });
+  it("asks the model to weigh maintainer replies", () => {
+    expect(restatePrompt(["x"])).toMatch(/withdrawn if a reply shows the comment was wrong/);
+  });
+});
+
+import { describeThread, type OpenThread } from "../src/review.js";
+describe("describeThread", () => {
+  it("includes the comment and maintainer replies, on one line each", () => {
+    const t: OpenThread = {
+      id: "T", commentId: 1, path: ".github/workflows/a.yml", line: 12, title: "permissions can't raise the token", important: true,
+      comment: "**🔴 Important** — permissions can't raise the token\n\nDependabot runs are read-only.",
+      replies: [{ author: "alliecatowo", body: "Not a defect.\nThe docs say `permissions` can increase access." }],
+    };
+    expect(describeThread(t)).toBe(
+      ".github/workflows/a.yml:12 permissions can't raise the token\n" +
+        "   Comment: **🔴 Important** — permissions can't raise the token Dependabot runs are read-only.\n" +
+        "   Reply from @alliecatowo: Not a defect. The docs say `permissions` can increase access.",
+    );
   });
 });
 
