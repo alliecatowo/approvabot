@@ -126,7 +126,7 @@ export async function reviewInSandbox(args: {
       try {
         return await claude(args);
       } catch (err) {
-        if (abort.signal.aborted) throw new Error("The review ran past the 5-minute limit for one run and was stopped. Large pull requests can hit this; comment `@approvabot review` to try again.");
+        if (abort.signal.aborted) throw new Error("The review ran past the time limit (about 5 minutes for the whole review) and was stopped. Large pull requests can hit this; comment `@approvabot review` to try again.");
         throw err;
       }
     };
