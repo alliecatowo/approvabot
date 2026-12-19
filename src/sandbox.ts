@@ -4,11 +4,9 @@ export const MODEL = "claude-sonnet-5-5";
 const CLAUDE_CODE = "@anthropic-ai/claude-code@2.1.353";
 const CLAUDE = "/tmp/claude-code/node_modules/.bin/claude";
 const REPO = "/vercel/sandbox/repo";
-const READ_ONLY_TOOLS = [
-  "Read", "Grep", "Glob",
-  ...["diff", "log", "show", "blame", "status", "ls-files", "grep", "rev-parse", "merge-base"].map((c) => `Bash(git ${c} *)`),
-  ...["grep", "rg", "find", "ls", "cat", "head", "tail", "wc"].map((c) => `Bash(${c} *)`),
-];
+// File tools only. Bash stays limited to what Claude Code itself recognises as read-only
+// (it rejects forms like `find -exec` or `git diff --output`); we add no Bash rules.
+const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 
 export interface Finding {
   path: string;
@@ -88,7 +86,12 @@ export async function reviewInSandbox(args: {
     await must(sandbox, "git", ["-C", REPO, "checkout", "--quiet", "--detach", args.headSha]);
     await must(sandbox, "npm", ["install", "--prefix", "/tmp/claude-code", "--no-audit", "--no-fund", CLAUDE_CODE]);
     await sandbox.updateNetworkPolicy({
-      allow: { "api.anthropic.com": [{ transform: [{ headers: { authorization: `Bearer ${args.claudeToken}` } }] }] },
+      allow: {
+        "api.anthropic.com": [
+          // The credential is added only to model requests; anything else gets no credential.
+          { match: { method: ["POST"], path: { startsWith: "/v1/messages" } }, transform: [{ headers: { authorization: `Bearer ${args.claudeToken}` } }] },
+        ],
+      },
     });
 
     const abort = new AbortController();
@@ -101,8 +104,8 @@ export async function reviewInSandbox(args: {
           "--model", MODEL,
           "--output-format", "json",
           "--permission-mode", "dontAsk",
-          // Reading and searching only. The sandbox holds no credentials and can reach nothing
-          // but the Claude API, but there is no reason to let the PR's code steer it into more.
+          // Reading and searching only, so text in the PR can't steer the agent into running
+          // commands that would use the Claude API through the proxy.
           "--allowedTools", ...READ_ONLY_TOOLS,
           "--disallowedTools", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch",
           // Built-in defaults only: the PR's own .claude settings, hooks and MCP servers are not loaded.
@@ -119,12 +122,20 @@ export async function reviewInSandbox(args: {
       });
       return { stdout: await run.stdout(), stderr: await run.stderr(), exitCode: run.exitCode };
     };
+    const claudeOrTimeout = async (args: string[]) => {
+      try {
+        return await claude(args);
+      } catch (err) {
+        if (abort.signal.aborted) throw new Error("The review ran past the 5-minute limit for one run and was stopped. Large pull requests can hit this; comment `@approvabot review` to try again.");
+        throw err;
+      }
+    };
     try {
       // 1. Claude Code's own code review, unchanged.
-      const review = await claude(["-p", `/code-review ${args.baseSha}..${args.headSha}`]);
+      const review = await claudeOrTimeout(["-p", `/code-review ${args.baseSha}..${args.headSha}`]);
       const report = resultText(review.stdout, review.exitCode, review.stderr);
       // 2. Same session: restate that report as data we can post as inline comments.
-      const structured = await claude([
+      const structured = await claudeOrTimeout([
         "--continue", "-p",
         restatePrompt(args.openComments),
         "--json-schema", JSON.stringify(SCHEMA),
