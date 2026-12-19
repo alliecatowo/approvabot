@@ -102,6 +102,12 @@ describe("runReview", () => {
     const open = fakeOctokit({ threads: [thread(finding.title, false)] });
     expect(await runReview(req(open.octokit))).toMatchObject({ findings: 0, posted: "none" });
     expect(open.calls.review).toHaveLength(0);
+    // The model honours <previously_reported> and returns nothing: still no "no issues found" review.
+    claude.impl = async () => ({ output: { summary: "s", findings: [] }, usage });
+    const quiet = fakeOctokit({ threads: [thread(finding.title, false)] });
+    expect(await runReview(req(quiet.octokit, true))).toMatchObject({ findings: 0, posted: "none" });
+    expect(quiet.calls.update![0]).toMatchObject({ conclusion: "neutral", output: { title: "No new issues; 1 earlier finding still open" } });
+    claude.impl = async () => ({ output: { summary: "s", findings: [finding] }, usage });
     const resolved = fakeOctokit({ threads: [thread(finding.title, true)] });
     expect(await runReview(req(resolved.octokit))).toMatchObject({ findings: 1, posted: "findings" });
   });

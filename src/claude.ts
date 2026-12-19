@@ -164,14 +164,14 @@ export function addUsage(a: Usage, b: Usage): Usage {
 }
 
 /** One reviewer call over one chunk of the PR. */
-export function reviewWithClaude(args: { model: ModelId; effort: Effort; filesBlock: string; taskBlock: string; signal?: AbortSignal }) {
+export function reviewWithClaude(args: { model: ModelId; effort: Effort; filesBlock: string; taskBlock: string; signal?: AbortSignal; cache?: boolean }) {
   return structuredCall({
     model: args.model,
     effort: args.effort,
     system: SYSTEM_PROMPT,
     // File contents first and cached: a re-run on the same commit reuses them.
     content: [
-      { type: "text", text: `<files>\n${args.filesBlock}\n</files>`, cache_control: { type: "ephemeral" } },
+      { type: "text", text: `<files>\n${args.filesBlock}\n</files>`, ...(args.cache === false ? {} : { cache_control: { type: "ephemeral" as const } }) },
       { type: "text", text: args.taskBlock },
     ],
     schema: ReviewOutput,

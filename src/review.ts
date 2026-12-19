@@ -105,7 +105,11 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
       });
     const results = await Promise.all(
       chunks.map((chunk, i) =>
-        reviewWithClaude({ model, effort: config.effort, filesBlock: buildFilesBlock(chunk), taskBlock: taskFor(i), signal: abort.signal }),
+        reviewWithClaude({
+          model, effort: config.effort, filesBlock: buildFilesBlock(chunk), taskBlock: taskFor(i), signal: abort.signal,
+          // Caching pays off on re-runs of normal PRs; on split PRs the write premium costs more than it saves.
+          cache: chunks.length === 1,
+        }),
       ),
     );
 
@@ -146,12 +150,17 @@ export async function runReview(req: ReviewRequest): Promise<ReviewOutcome> {
         reviewBody({ output, rendered, stats, allInBody: true }),
       );
       posted = "findings";
-    } else if (rendered.duplicates === 0 && !previous.lastReviewWasClean) {
+    } else if (rendered.duplicates === 0 && previous.fingerprints.size === 0 && !previous.lastReviewWasClean) {
       // A clean PR gets a one-line review, so silence never means the bot didn't run.
       await postReview(octokit, { owner, repo, pull, headSha }, cleanBody(stats), [], () => cleanBody(stats));
       posted = "clean";
     }
-    await complete(rendered.kept.length ? "neutral" : "success", summary);
+    // Earlier findings still open on the PR keep the check neutral, so a re-run never reads as "all clear".
+    const stillOpen = previous.fingerprints.size;
+    if (!rendered.kept.length && stillOpen) {
+      summary.title = `No new issues; ${stillOpen} earlier finding${stillOpen === 1 ? "" : "s"} still open`;
+    }
+    await complete(rendered.kept.length || stillOpen ? "neutral" : "success", summary);
     log("reviewed", { findings: rendered.kept.length, duplicates: rendered.duplicates, chunks: chunks.length, cost: usage.costUsd, model: usage.model });
     return { status: "reviewed", findings: rendered.kept.length, posted, checkRunId };
   } catch (err) {
