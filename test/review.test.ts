@@ -64,3 +64,14 @@ describe("verdict", () => {
     expect(verdict([], [{ important: false }])).toBe("APPROVE");
   });
 });
+
+import { requiresChecks } from "../src/automerge.js";
+describe("requiresChecks", () => {
+  it("needs at least one required check from a ruleset or classic protection", () => {
+    expect(requiresChecks([{ type: "required_status_checks", parameters: { required_status_checks: [{}] } }])).toBe(true);
+    expect(requiresChecks([], { required_status_checks: { checks: [{}] } })).toBe(true);
+    expect(requiresChecks([{ type: "pull_request" }, { type: "required_status_checks", parameters: { required_status_checks: [] } }])).toBe(false);
+    expect(requiresChecks([], { required_status_checks: null })).toBe(false);
+    expect(requiresChecks([], undefined)).toBe(false);
+  });
+});

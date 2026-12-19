@@ -1,5 +1,6 @@
 import type { App } from "octokit";
 import { claudeAccessToken } from "./anthropic.js";
+import { disableAutoMerge, enableAutoMerge } from "./automerge.js";
 import { parsePatch } from "./diff.js";
 import { cleanBody, commentBody, isImportant, reviewBody, sortFindings, titleOf, type Stats } from "./render.js";
 import { reviewInSandbox, type Finding } from "./sandbox.js";
@@ -91,6 +92,13 @@ export async function runReview(req: ReviewRequest) {
       : cleanBody(stats);
     const comments = inline.map((f) => ({ path: f.path, line: f.line, side: "RIGHT" as const, body: commentBody(f) }));
     const is422 = (err: unknown) => (err as { status?: number }).status === 422;
+    const target = { owner, repo, nodeId: latest.node_id, baseRef: latest.base.ref, headSha };
+    // Approving: let GitHub merge once the branch's rules pass (turned on before the approval,
+    // while the PR can't merge yet). Requesting changes: take back auto-merge ApprovaBot turned on.
+    const armed = event === "APPROVE" && !latest.auto_merge && (await enableAutoMerge(octokit, target, log));
+    if (event === "REQUEST_CHANGES" && latest.auto_merge?.enabled_by?.login === `${slug}[bot]`) {
+      await disableAutoMerge(octokit, latest.node_id, log);
+    }
     try {
       await octokit.rest.pulls.createReview({ ...base, body, comments }).catch(async (err: unknown) => {
         // GitHub rejects the whole review if it can't place one comment, so retry with every finding
@@ -99,6 +107,7 @@ export async function runReview(req: ReviewRequest) {
         await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant) });
       });
     } catch (err) {
+      if (armed) await disableAutoMerge(octokit, latest.node_id, log);
       if (!is422(err)) throw err;
       throw new Error(`GitHub rejected the ${event} review: ${(err as Error).message}`);
     }
@@ -112,7 +121,7 @@ export async function runReview(req: ReviewRequest) {
       ? findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
       : `Changes requested: ${blocking} important issue${blocking === 1 ? "" : "s"}`;
     await complete(event === "APPROVE" ? "success" : "neutral", title, result.summary || title);
-    log("reviewed", { event, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
+    log("reviewed", { event, autoMerge: armed, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
     return { status: "reviewed" as const, findings: findings.length };
   } catch (err) {
     const reason = String((err as Error)?.message ?? err).slice(0, 1000);

@@ -9,8 +9,14 @@ const nit: Finding = { path: "a.ts", line: 1, severity: "nit", title: "Typo", bo
 const found = (findings: Finding[]) => vi.mocked(reviewInSandbox).mockResolvedValue({ summary: "ok", findings, still_open: [] });
 const http = (status: number, message: string) => Object.assign(new Error(message), { status });
 
-function fake(reviews: unknown[] = [], slug = "approvabot") {
-  const pr = { state: "open", head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", repo: { full_name: "o/r" } } };
+interface MergeSetup { autoMerge?: { enabled_by: { login: string } } | null; rules?: unknown[]; classic?: unknown; allowAutoMerge?: boolean }
+
+function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = {}) {
+  const pr = {
+    state: "open", node_id: "PR_1", auto_merge: merge.autoMerge ?? null,
+    head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", ref: "main", repo: { full_name: "o/r" } },
+  };
+  const rules = merge.rules ?? [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
   const rest = {
     pulls: {
       get: vi.fn(async () => ({ data: pr })),
@@ -20,17 +26,24 @@ function fake(reviews: unknown[] = [], slug = "approvabot") {
       dismissReview: vi.fn(async (_: { review_id: number }) => {}),
     },
     checks: { create: vi.fn(async () => ({ data: { id: 1 } })), update: vi.fn(async (_: unknown) => {}) },
-    repos: { compareCommitsWithBasehead: vi.fn(async () => ({ data: { merge_base_commit: { sha: "base000" } } })) },
+    repos: {
+      compareCommitsWithBasehead: vi.fn(async () => ({ data: { merge_base_commit: { sha: "base000" } } })),
+      get: vi.fn(async () => ({ data: { allow_auto_merge: merge.allowAutoMerge ?? true, allow_squash_merge: true } })),
+      getBranch: vi.fn(async () => ({ data: { protection: merge.classic } })),
+      getBranchRules: vi.fn(),
+    },
   };
   const paginate = vi.fn(async (route: unknown) =>
-    route === rest.pulls.listReviews ? reviews : [{ filename: "a.ts", patch: "@@ -0,0 +1 @@\n+x", additions: 1, deletions: 0 }]);
-  const graphql = async () => ({ repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } });
+    route === rest.pulls.listReviews ? reviews : route === rest.repos.getBranchRules ? rules : [{ filename: "a.ts", patch: "@@ -0,0 +1 @@\n+x", additions: 1, deletions: 0 }]);
+  const graphql = vi.fn(async (query: string, _vars?: unknown) =>
+    query.startsWith("mutation") ? {} : { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } });
   const app = {
     getInstallationOctokit: async () => ({ rest, paginate, graphql }),
     octokit: { rest: { apps: { createInstallationAccessToken: async () => ({ data: { token: "read" } }) } } },
   };
   const run = () => runReview({ app: app as never, installationId: 1, slug, owner: "o", repo: "r", pull: 1, trigger: "test", deadlineMs: Date.now() + 60_000 });
-  return { rest, paginate, run };
+  const mutations = () => graphql.mock.calls.filter(([q]) => q.startsWith("mutation")).map(([q, vars]) => ({ name: /\{(\w+)\(/.exec(q)![1], vars }));
+  return { rest, paginate, graphql, mutations, run };
 }
 
 beforeEach(() => {
@@ -92,5 +105,67 @@ describe("runReview", () => {
     ]);
     await run();
     expect(new Set(rest.pulls.dismissReview.mock.calls.map((c) => c[0].review_id))).toEqual(new Set([1]));
+  });
+});
+
+describe("auto-merge", () => {
+  const important: Finding = { ...nit, severity: "important", title: "Bug" };
+
+  it("turns on squash auto-merge for the approved commit, before approving", async () => {
+    const { rest, graphql, mutations, run } = fake();
+    await run();
+    expect(mutations()).toEqual([{ name: "enablePullRequestAutoMerge", vars: { id: "PR_1", sha: "head000" } }]);
+    expect(graphql.mock.calls.find(([q]) => q.startsWith("mutation"))![0]).toContain("mergeMethod:SQUASH");
+    const enabledAt = graphql.mock.invocationCallOrder[graphql.mock.calls.findIndex(([q]) => q.startsWith("mutation"))]!;
+    expect(enabledAt).toBeLessThan(rest.pulls.createReview.mock.invocationCallOrder[0]!);
+  });
+
+  it("accepts required checks from classic branch protection", async () => {
+    const { mutations, run } = fake([], "approvabot", { rules: [], classic: { required_status_checks: { contexts: ["ci"], checks: [] } } });
+    await run();
+    expect(mutations().map((m) => m.name)).toEqual(["enablePullRequestAutoMerge"]);
+  });
+
+  it("leaves it off where the branch requires no checks, or the repo has auto-merge off", async () => {
+    for (const merge of [{ rules: [{ type: "pull_request" }] }, { rules: [{ type: "required_status_checks", parameters: { required_status_checks: [] } }] }, { allowAutoMerge: false }]) {
+      const { rest, mutations, run } = fake([], "approvabot", merge);
+      await run();
+      expect(mutations()).toEqual([]);
+      expect(rest.pulls.createReview).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("never turns it on when requesting changes, and takes back its own", async () => {
+    found([important]);
+    const own = fake([], "approvabot", { autoMerge: { enabled_by: { login: "approvabot[bot]" } } });
+    await own.run();
+    expect(own.mutations()).toEqual([{ name: "disablePullRequestAutoMerge", vars: { id: "PR_1" } }]);
+    const someoneElses = fake([], "approvabot", { autoMerge: { enabled_by: { login: "alliecatowo" } } });
+    await someoneElses.run();
+    expect(someoneElses.mutations()).toEqual([]);
+  });
+
+  it("does not touch auto-merge someone already turned on", async () => {
+    const { mutations, run } = fake([], "approvabot", { autoMerge: { enabled_by: { login: "github-actions[bot]" } } });
+    await run();
+    expect(mutations()).toEqual([]);
+  });
+
+  it("turns it off again if the approval is not submitted", async () => {
+    const { rest, mutations, run } = fake();
+    rest.pulls.createReview.mockRejectedValue(http(500, "Server error"));
+    expect((await run()).status).toBe("errored");
+    expect(mutations().map((m) => m.name)).toEqual(["enablePullRequestAutoMerge", "disablePullRequestAutoMerge"]);
+  });
+
+  it("still approves when turning on auto-merge fails", async () => {
+    const { rest, graphql, run } = fake();
+    const answer = graphql.getMockImplementation()!;
+    graphql.mockImplementation(async (q: string, v?: unknown) => {
+      if (q.includes("enablePullRequestAutoMerge")) throw new Error("Pull request is in clean status");
+      return answer(q, v);
+    });
+    expect((await run()).status).toBe("reviewed");
+    expect(rest.pulls.createReview.mock.calls[0]![0].event).toBe("APPROVE");
   });
 });
