@@ -21,6 +21,8 @@ export interface ReviewRequest {
 
 export async function runReview(req: ReviewRequest) {
   const { owner, repo, pull } = req;
+  // Logins are built from the bare app slug, even if it was configured as "<slug>[bot]".
+  const slug = req.slug.replace(/\[bot\]$/, "");
   const log = req.log ?? (() => {});
   const octokit = await req.app.getInstallationOctokit(req.installationId);
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
@@ -47,8 +49,8 @@ export async function runReview(req: ReviewRequest) {
       claudeAccessToken(),
     ]);
 
-    await dismissStaleApprovals(octokit, owner, repo, pull, req.slug, log);
-    const open = await openBotThreads(octokit, owner, repo, pull, req.slug);
+    await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
+    const open = await openBotThreads(octokit, owner, repo, pull, slug);
     const result = await reviewInSandbox({
       repoUrl: `https://github.com/${owner}/${repo}.git`,
       readToken,
@@ -88,17 +90,22 @@ export async function runReview(req: ReviewRequest) {
       ? reviewBody(result, findings, inBody, stats, persistingImportant)
       : cleanBody(stats);
     const comments = inline.map((f) => ({ path: f.path, line: f.line, side: "RIGHT" as const, body: commentBody(f) }));
+    const is422 = (err: unknown) => (err as { status?: number }).status === 422;
     try {
-      await octokit.rest.pulls.createReview({ ...base, body, comments });
+      await octokit.rest.pulls.createReview({ ...base, body, comments }).catch(async (err: unknown) => {
+        // GitHub rejects the whole review if it can't place one comment, so retry with every finding
+        // in the body. The verdict stands: only nits and pre-existing bugs can be in an approval.
+        if (!is422(err) || !comments.length) throw err;
+        await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant) });
+      });
     } catch (err) {
-      // GitHub rejects the whole review if it can't place one comment; keep every finding in the body instead.
-      if ((err as { status?: number }).status !== 422 || !comments.length) throw err;
-      await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant) });
+      if (!is422(err)) throw err;
+      throw new Error(`GitHub rejected the ${event} review: ${(err as Error).message}`);
     }
     submitted = { event, findings: findings.length };
     // A push can land between the check above and the review: then this approval is of an
     // older commit, so withdraw it (the newer push gets its own review).
-    if (event === "APPROVE") await dismissStaleApprovals(octokit, owner, repo, pull, req.slug, log);
+    if (event === "APPROVE") await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
     await resolveFixed(octokit, owner, repo, pull, fixed, headSha, log);
 
     const title = event === "APPROVE"

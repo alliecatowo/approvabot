@@ -9,7 +9,7 @@ const nit: Finding = { path: "a.ts", line: 1, severity: "nit", title: "Typo", bo
 const found = (findings: Finding[]) => vi.mocked(reviewInSandbox).mockResolvedValue({ summary: "ok", findings, still_open: [] });
 const http = (status: number, message: string) => Object.assign(new Error(message), { status });
 
-function fake(reviews: unknown[] = []) {
+function fake(reviews: unknown[] = [], slug = "approvabot") {
   const pr = { state: "open", head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", repo: { full_name: "o/r" } } };
   const rest = {
     pulls: {
@@ -29,7 +29,7 @@ function fake(reviews: unknown[] = []) {
     getInstallationOctokit: async () => ({ rest, paginate, graphql }),
     octokit: { rest: { apps: { createInstallationAccessToken: async () => ({ data: { token: "read" } }) } } },
   };
-  const run = () => runReview({ app: app as never, installationId: 1, slug: "approvabot", owner: "o", repo: "r", pull: 1, trigger: "test", deadlineMs: Date.now() + 60_000 });
+  const run = () => runReview({ app: app as never, installationId: 1, slug, owner: "o", repo: "r", pull: 1, trigger: "test", deadlineMs: Date.now() + 60_000 });
   return { rest, paginate, run };
 }
 
@@ -68,11 +68,18 @@ describe("runReview", () => {
   it("says why when GitHub rejects a review that has no inline comments", async () => {
     const { rest, run } = fake();
     rest.pulls.createReview.mockRejectedValue(http(422, "Can not approve your own pull request"));
-    expect(await run()).toEqual({ status: "errored", reason: "Can not approve your own pull request" });
+    const reason = "GitHub rejected the APPROVE review: Can not approve your own pull request";
+    expect(await run()).toEqual({ status: "errored", reason });
     expect(rest.pulls.createReview).toHaveBeenCalledOnce();
     expect(rest.checks.update).toHaveBeenLastCalledWith(expect.objectContaining({
       output: { title: "Review did not complete", summary: expect.stringContaining("Can not approve your own pull request") },
     }));
+  });
+
+  it("matches the bot when the slug was configured with [bot]", async () => {
+    const { rest, run } = fake([{ id: 1, user: { login: "approvabot[bot]" }, commit_id: "old0000", state: "APPROVED" }], "approvabot[bot]");
+    await run();
+    expect(rest.pulls.dismissReview).toHaveBeenCalledWith(expect.objectContaining({ review_id: 1 }));
   });
 
   it("dismisses only this bot's approvals of older commits", async () => {

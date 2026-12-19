@@ -148,7 +148,7 @@ export async function reviewInSandbox(args: {
         "--json-schema", JSON.stringify(SCHEMA),
       ]);
       const costUsd = [review.stdout, structured.stdout].reduce((n, out) => n + costOf(out), 0);
-      return { ...parseResult(structured.stdout, structured.exitCode, structured.stderr), report, costUsd };
+      return { ...parseResult(structured.stdout, structured.exitCode, structured.stderr, args.openComments.length), report, costUsd };
     } finally {
       clearTimeout(timer);
     }
@@ -197,7 +197,7 @@ function resultText(stdout: string, exitCode: number | null, stderr: string): st
   return json.result;
 }
 
-export function parseResult(stdout: string, exitCode: number | null, stderr = ""): ReviewResult {
+export function parseResult(stdout: string, exitCode: number | null, stderr = "", openCount = 0): ReviewResult {
   let json: { is_error?: boolean; result?: string; structured_output?: ReviewResult } | undefined;
   try {
     json = JSON.parse(stdout);
@@ -208,9 +208,14 @@ export function parseResult(stdout: string, exitCode: number | null, stderr = ""
     throw new Error(`Claude Code did not finish the review: ${String(json?.result ?? stderr).slice(0, 500)}`);
   }
   const out = json.structured_output;
+  // Anything not listed here is resolved as fixed, so a bad list must fail the run.
+  const stillOpen: unknown = out.still_open;
+  if (!Array.isArray(stillOpen) || !stillOpen.every((n) => Number.isInteger(n) && n >= 1 && n <= openCount)) {
+    throw new Error(`Claude Code returned an invalid still_open list for ${openCount} earlier comments: ${String(JSON.stringify(stillOpen)).slice(0, 200)}`);
+  }
   return {
     summary: String(out.summary ?? ""),
     findings: Array.isArray(out.findings) ? out.findings : [],
-    still_open: Array.isArray(out.still_open) ? out.still_open.filter((n) => Number.isInteger(n)) : [],
+    still_open: stillOpen,
   };
 }

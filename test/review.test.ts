@@ -7,8 +7,13 @@ const stats = { headSha: "abcdef1234", files: 2, additions: 10, deletions: 1 };
 
 describe("parseResult", () => {
   it("reads Claude Code's structured output", () => {
-    const out = JSON.stringify({ type: "result", is_error: false, structured_output: { summary: "ok", findings: [f()] } });
+    const out = JSON.stringify({ type: "result", is_error: false, structured_output: { summary: "ok", findings: [f()], still_open: [] } });
     expect(parseResult(out, 0)).toEqual({ summary: "ok", findings: [f()], still_open: [] });
+  });
+  it("rejects a missing, non-array or out-of-range still_open", () => {
+    const parse = (still_open: unknown) => parseResult(JSON.stringify({ structured_output: { summary: "", findings: [], still_open } }), 0, "", 2);
+    expect(parse([1, 2]).still_open).toEqual([1, 2]);
+    for (const bad of [undefined, "1", ["1"], [0], [3], [1.5]]) expect(() => parse(bad)).toThrow(/invalid still_open/);
   });
   it("explains failures instead of returning an empty review", () => {
     expect(() => parseResult("not json", 1, "boom")).toThrow(/exited 1 without a result: boom/);
