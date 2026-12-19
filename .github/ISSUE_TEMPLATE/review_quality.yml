@@ -1,0 +1,21 @@
+name: Review quality
+description: A wrong or noisy finding, or a real bug ApprovaBot missed
+labels: [review-quality]
+body:
+  - type: input
+    id: link
+    attributes:
+      label: Link to the finding or PR
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options: [Wrong finding, Noisy or unhelpful finding, Missed bug, Duplicate finding]
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details

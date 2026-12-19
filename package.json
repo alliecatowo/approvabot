@@ -1,0 +1,32 @@
+{
+  "name": "approvabot",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Hosted GitHub App that posts advisory Claude code reviews as approvabot[bot].",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "setup": "node scripts/setup.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "@octokit/webhooks-methods": "^6.0.0",
+    "@vercel/functions": "^4.0.5",
+    "@vercel/sandbox": "^5.4.1",
+    "octokit": "^5.0.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alliecatowo/approvabot.git"
+  }
+}
