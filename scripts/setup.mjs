@@ -34,11 +34,14 @@ const scopeArgs = args.scope ? ["--scope", args.scope] : [];
 const manifest = {
   name: args.name,
   url: appUrl,
-  description: "Advisory pull request reviews by Claude. Comments only; never blocks, approves or merges.",
+  description: "Pull request reviews by Claude. Approves or requests changes, and turns on auto-merge when it approves.",
   hook_attributes: { url: `${appUrl}/api/github`, active: true },
   redirect_url: `${local}/callback`,
   public: false,
-  default_permissions: { checks: "write", contents: "read", pull_requests: "write", issues: "write", metadata: "read" },
+  // contents: write is what makes the App's approvals count toward required reviews and lets it
+  // turn on auto-merge. workflows: write lets those merges land when a PR changes .github/workflows.
+  // ApprovaBot never pushes: the only token it hands to the sandbox is narrowed to contents: read.
+  default_permissions: { checks: "write", contents: "write", pull_requests: "write", issues: "write", metadata: "read", workflows: "write" },
   default_events: ["pull_request", "issue_comment", "check_run", "check_suite"],
 };
 
