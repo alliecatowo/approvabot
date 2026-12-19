@@ -7,13 +7,22 @@ const stats = { headSha: "abcdef1234", files: 2, additions: 10, deletions: 1 };
 
 describe("parseResult", () => {
   it("reads Claude Code's structured output", () => {
-    const out = JSON.stringify({ type: "result", is_error: false, structured_output: { summary: "ok", findings: [f()], still_open: [] } });
+    const out = JSON.stringify({ type: "result", is_error: false, structured_output: { summary: "ok", findings: [f()], earlier: [] } });
     expect(parseResult(out, 0)).toEqual({ summary: "ok", findings: [f()], still_open: [] });
   });
-  it("rejects a missing, non-array or out-of-range still_open", () => {
-    const parse = (still_open: unknown) => parseResult(JSON.stringify({ structured_output: { summary: "", findings: [], still_open } }), 0, "", 2);
-    expect(parse([1, 2]).still_open).toEqual([1, 2]);
-    for (const bad of [undefined, "1", ["1"], [0], [3], [1.5]]) expect(() => parse(bad)).toThrow(/invalid still_open/);
+  const parse = (earlier: unknown, findings: unknown[] = []) =>
+    parseResult(JSON.stringify({ structured_output: { summary: "", findings, earlier } }), 0, "", 2);
+  const fixed = (n: unknown) => ({ n, status: "fixed" });
+  const open = (n: unknown) => ({ n, status: "still_open" });
+  it("requires one answer for every earlier comment", () => {
+    expect(parse([open(2), fixed(1)]).still_open).toEqual([2]);
+    const bad = [undefined, "1", [], [fixed(1)], [fixed(1), fixed(1)], [fixed(1), fixed(3)], [fixed(1), fixed("2")], [fixed(1), { n: 2, status: "maybe" }], [fixed(1), null], [fixed(1), fixed(2), open(2)]];
+    for (const earlier of bad) expect(() => parse(earlier)).toThrow(/did not answer each/);
+  });
+  it("rejects unknown severities", () => {
+    for (const severity of ["critical", "Important", undefined]) {
+      expect(() => parse([fixed(1), fixed(2)], [{ ...f(), severity }])).toThrow(/unknown severity/);
+    }
   });
   it("explains failures instead of returning an empty review", () => {
     expect(() => parseResult("not json", 1, "boom")).toThrow(/exited 1 without a result: boom/);
@@ -41,7 +50,7 @@ describe("rendering", () => {
 import { restatePrompt } from "../src/sandbox.js";
 describe("restatePrompt", () => {
   it("lists still-open comments so a re-run doesn't repeat them", () => {
-    expect(restatePrompt([])).not.toContain("still open");
+    expect(restatePrompt([])).toContain("empty earlier list");
     expect(restatePrompt(["src/a.py:20 `x` is never called"])).toContain("1. src/a.py:20 `x` is never called");
   });
 });

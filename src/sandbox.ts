@@ -27,6 +27,7 @@ export interface ReviewResult {
 }
 
 // The shape we ask Claude Code to return its review in, so we can post inline comments.
+const SEVERITIES = ["important", "pre-existing", "nit"];
 const SCHEMA = {
   type: "object",
   properties: {
@@ -38,20 +39,27 @@ const SCHEMA = {
         properties: {
           path: { type: "string", description: "File path relative to the repository root" },
           line: { type: "integer", description: "Line number in the new version of the file" },
-          severity: { type: "string", enum: ["important", "pre-existing", "nit"] },
+          severity: { type: "string", enum: SEVERITIES },
           title: { type: "string", description: "One-line statement of the problem" },
           body: { type: "string", description: "Why it is a problem and how to fix it" },
         },
         required: ["path", "line", "severity", "title", "body"],
       },
     },
-    still_open: {
+    earlier: {
       type: "array",
-      items: { type: "integer" },
-      description: "Numbers of the earlier open comments whose problem is still present at this commit",
+      items: {
+        type: "object",
+        properties: {
+          n: { type: "integer", description: "Number of the earlier open comment" },
+          status: { type: "string", enum: ["fixed", "still_open"] },
+        },
+        required: ["n", "status"],
+      },
+      description: "One answer for every earlier open comment",
     },
   },
-  required: ["summary", "findings", "still_open"],
+  required: ["summary", "findings", "earlier"],
 };
 
 /**
@@ -169,11 +177,11 @@ export function restatePrompt(openComments: string[]): string {
   if (openComments.length) {
     lines.push(
       "",
-      "These comments from an earlier review are still open on the pull request. Check each against the code at this commit. In still_open, list the number of every comment whose problem is still present; leave out only those that are fixed. Leave out of findings anything one of these comments already covers.",
+      "These comments from an earlier review are still open on the pull request. Check each against the code at this commit. In earlier, answer every one by its number: still_open if the problem is still present, fixed only if it is gone. Leave out of findings anything one of these comments already covers.",
       ...openComments.map((c, i) => `${i + 1}. ${c}`),
     );
   } else {
-    lines.push("Return an empty still_open list.");
+    lines.push("Return an empty earlier list.");
   }
   return lines.join("\n");
 }
@@ -198,7 +206,8 @@ function resultText(stdout: string, exitCode: number | null, stderr: string): st
 }
 
 export function parseResult(stdout: string, exitCode: number | null, stderr = "", openCount = 0): ReviewResult {
-  let json: { is_error?: boolean; result?: string; structured_output?: ReviewResult } | undefined;
+  type Output = { summary?: unknown; findings?: unknown; earlier?: unknown };
+  let json: { is_error?: boolean; result?: string; structured_output?: Output } | undefined;
   try {
     json = JSON.parse(stdout);
   } catch {
@@ -208,14 +217,20 @@ export function parseResult(stdout: string, exitCode: number | null, stderr = ""
     throw new Error(`Claude Code did not finish the review: ${String(json?.result ?? stderr).slice(0, 500)}`);
   }
   const out = json.structured_output;
-  // Anything not listed here is resolved as fixed, so a bad list must fail the run.
-  const stillOpen: unknown = out.still_open;
-  if (!Array.isArray(stillOpen) || !stillOpen.every((n) => Number.isInteger(n) && n >= 1 && n <= openCount)) {
-    throw new Error(`Claude Code returned an invalid still_open list for ${openCount} earlier comments: ${String(JSON.stringify(stillOpen)).slice(0, 200)}`);
+  // The verdict rests on these fields, so anything unexpected in them fails the run.
+  const findings = (Array.isArray(out.findings) ? out.findings : []) as Finding[];
+  const unknown = findings.find((f) => !SEVERITIES.includes(f?.severity));
+  if (unknown) throw new Error(`Claude Code returned an unknown severity: ${String(JSON.stringify(unknown.severity)).slice(0, 100)}`);
+  return { summary: String(out.summary ?? ""), findings, still_open: stillOpenNumbers(out.earlier, openCount) };
+}
+
+/** Every earlier comment must be answered exactly once, so none is resolved by omission. */
+function stillOpenNumbers(earlier: unknown, openCount: number): number[] {
+  const answers = (Array.isArray(earlier) ? earlier : []) as Array<{ n?: unknown; status?: unknown } | null>;
+  const status = new Map(answers.map((a) => [a?.n, a?.status]));
+  const numbers = Array.from({ length: openCount }, (_, i) => i + 1);
+  if (!Array.isArray(earlier) || answers.length !== openCount || !numbers.every((n) => status.get(n) === "fixed" || status.get(n) === "still_open")) {
+    throw new Error(`Claude Code did not answer each of the ${openCount} earlier comments once: ${String(JSON.stringify(earlier)).slice(0, 200)}`);
   }
-  return {
-    summary: String(out.summary ?? ""),
-    findings: Array.isArray(out.findings) ? out.findings : [],
-    still_open: stillOpen,
-  };
+  return numbers.filter((n) => status.get(n) === "still_open");
 }
