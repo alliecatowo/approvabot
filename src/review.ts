@@ -1,10 +1,13 @@
 import type { App } from "octokit";
 import { claudeAccessToken } from "./anthropic.js";
 import { parsePatch } from "./diff.js";
+import { leaderOf } from "./lock.js";
 import { cleanBody, commentBody, reviewBody, sortFindings, titleOf, type Stats } from "./render.js";
 import { reviewInSandbox, type Finding } from "./sandbox.js";
 
 export const CHECK_NAME = "ApprovaBot";
+/** An in-progress check run older than this belongs to a run that died; it no longer holds the commit. */
+const STALE_RUN_MS = 15 * 60 * 1000;
 
 export interface ReviewRequest {
   app: App;
@@ -32,6 +35,23 @@ export async function runReview(req: ReviewRequest) {
   });
   const complete = (conclusion: "success" | "neutral", title: string, summary: string) =>
     octokit.rest.checks.update({ owner, repo, check_run_id: Number(check.id), status: "completed", conclusion, output: { title, summary } });
+
+  // Another delivery for this same commit may already be reviewing it (a push and an
+  // `@approvabot review` comment often arrive together). Only the oldest run goes on.
+  const yieldTo = async () => {
+    const runs = await octokit
+      .paginate(octokit.rest.checks.listForRef, { owner, repo, ref: headSha, check_name: CHECK_NAME, filter: "all", per_page: 100 })
+      .catch(() => []);
+    const leader = leaderOf(runs, req.slug, Date.now(), STALE_RUN_MS);
+    return leader !== null && leader !== Number(check.id) ? leader : null;
+  };
+  const duplicate = async (leader: number) => {
+    log("duplicate", { headSha, leader });
+    await complete("neutral", "Already being reviewed", `Another ApprovaBot run is reviewing \`${headSha.slice(0, 7)}\` (check run ${leader}); its review is the one that counts.`).catch(() => {});
+    return { status: "duplicate" as const };
+  };
+  const first = await yieldTo();
+  if (first !== null) return duplicate(first);
 
   try {
     const [{ data: compare }, files, readToken, claudeToken] = await Promise.all([
@@ -70,6 +90,9 @@ export async function runReview(req: ReviewRequest) {
       await complete("neutral", "Superseded by a newer push", result.summary);
       return { status: "superseded" as const };
     }
+    // Checked again in case the first listing missed a run created at the same moment.
+    const later = await yieldTo();
+    if (later !== null) return duplicate(later);
 
     const base = { owner, repo, pull_number: pull, commit_id: headSha, event: "COMMENT" as const };
     if (findings.length) {
