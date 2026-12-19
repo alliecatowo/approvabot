@@ -58,7 +58,11 @@ export function makeClient(env: NodeJS.ProcessEnv = process.env): Anthropic {
     return new Anthropic({
       maxRetries: 2,
       credentials: oidcFederationProvider({
-        identityTokenProvider: () => getVercelOidcToken(),
+        identityTokenProvider: async () => {
+          const token = await getVercelOidcToken();
+          logClaimsOnce(token);
+          return token;
+        },
         ...federation,
         baseURL: env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com",
         fetch,
@@ -71,6 +75,19 @@ export function makeClient(env: NodeJS.ProcessEnv = process.env): Anthropic {
     );
   }
   return new Anthropic({ maxRetries: 2, apiKey: env.ANTHROPIC_API_KEY });
+}
+
+let claimsLogged = false;
+/** Logs the identity token's routing claims (never the token) so a rule mismatch is easy to diagnose. */
+function logClaimsOnce(token: string) {
+  if (claimsLogged) return;
+  claimsLogged = true;
+  try {
+    const c = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+    console.log(JSON.stringify({ msg: "oidc identity", iss: c.iss, sub: c.sub, aud: c.aud, project_id: c.project_id, environment: c.environment, has_jti: "jti" in c }));
+  } catch {
+    console.log(JSON.stringify({ msg: "oidc identity", error: "token is not a JWT" }));
+  }
 }
 
 export function federationConfig(env: NodeJS.ProcessEnv) {
