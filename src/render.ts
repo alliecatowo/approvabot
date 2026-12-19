@@ -2,7 +2,7 @@ import type { Finding, ReviewResult } from "./sandbox.js";
 
 const LABEL = { important: "🔴 Important", "pre-existing": "🟣 Pre-existing", nit: "🟡 Nit" } as const;
 const ORDER = { important: 0, "pre-existing": 1, nit: 2 } as const;
-const FOOTER = "<sub>Advisory review by Claude Code: it never blocks merging. Comment `@approvabot review` to run it again.</sub>";
+const FOOTER = "<sub>Review by Claude Code. ApprovaBot approves when it finds nothing important and requests changes otherwise; every push is reviewed again. Comment `@approvabot review` to re-run.</sub>";
 
 export interface Stats {
   headSha: string;
@@ -21,12 +21,13 @@ export function commentBody(f: Finding): string {
 export const titleOf = (body: string) => /^\*\*[^*]+\*\* — (.+)$/m.exec(body)?.[1]?.trim() ?? null;
 
 export function header(stats: Stats, issues: number): string {
-  const what = issues === 0 ? "no issues found" : `${issues} issue${issues === 1 ? "" : "s"}`;
+  const what = issues === 0 ? "no new issues" : `${issues} issue${issues === 1 ? "" : "s"}`;
   return `**ApprovaBot** · ${what} · reviewed ${stats.files} file${stats.files === 1 ? "" : "s"} (+${stats.additions}/−${stats.deletions}) at \`${stats.headSha.slice(0, 7)}\``;
 }
 
-export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats): string {
+export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen = 0): string {
   const lines = [header(stats, findings.length), "", result.summary.trim()];
+  if (stillOpen) lines.push("", `${stillOpen} important issue${stillOpen === 1 ? "" : "s"} from an earlier review ${stillOpen === 1 ? "is" : "are"} still unresolved.`);
   if (inBody.length) {
     lines.push("");
     for (const f of inBody) lines.push(`- **${LABEL[f.severity] ?? f.severity}** \`${f.path}:${f.line}\` — ${f.title}: ${f.body.trim().replace(/\n+/g, " ")}`);

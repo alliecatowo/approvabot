@@ -14,6 +14,8 @@ export interface Finding {
   severity: "important" | "pre-existing" | "nit";
   title: string;
   body: string;
+  /** An unresolved comment from an earlier run already covers it: counts toward the verdict, isn't posted again. */
+  already_open?: boolean;
 }
 export interface ReviewResult {
   summary: string;
@@ -39,8 +41,9 @@ const SCHEMA = {
           severity: { type: "string", enum: ["important", "pre-existing", "nit"] },
           title: { type: "string", description: "One-line statement of the problem" },
           body: { type: "string", description: "Why it is a problem and how to fix it" },
+          already_open: { type: "boolean", description: "True if an open comment from an earlier review already describes this same problem" },
         },
-        required: ["path", "line", "severity", "title", "body"],
+        required: ["path", "line", "severity", "title", "body", "already_open"],
       },
     },
   },
@@ -126,7 +129,7 @@ export async function reviewInSandbox(args: {
       try {
         return await claude(args);
       } catch (err) {
-        if (abort.signal.aborted) throw new Error("The review ran past the time limit (about 5 minutes for the whole review) and was stopped. Large pull requests can hit this; comment `@approvabot review` to try again.");
+        if (abort.signal.aborted) throw new Error("The review ran past the time limit (about 13 minutes for the whole review) and was stopped. Large pull requests can hit this; comment `@approvabot review` to try again.");
         throw err;
       }
     };
@@ -162,7 +165,7 @@ export function restatePrompt(openComments: string[]): string {
   if (openComments.length) {
     lines.push(
       "",
-      "These comments from an earlier review are still open on the pull request. Leave out any finding that describes the same problem as one of them, even if worded differently:",
+      "These comments from an earlier review are still open on the pull request. Set already_open to true for any finding that describes the same problem as one of them, even if worded differently; otherwise false. Do not add findings for open comments you did not report again:",
       ...openComments.map((c) => `- ${c}`),
     );
   }

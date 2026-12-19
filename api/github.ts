@@ -5,7 +5,7 @@ import { getApp } from "../src/github.js";
 import { runReview } from "../src/review.js";
 import { routeEvent } from "../src/webhook.js";
 
-export const MAX_DURATION_S = 300;
+export const MAX_DURATION_S = 800;
 
 export function GET() {
   // Health check: says which kinds of credentials are configured, never their values.

@@ -27,7 +27,7 @@ describe("rendering", () => {
     const body = reviewBody({ summary: "Adds a loop.", findings: [] }, [f(), f({ line: 99 })], [f({ line: 99 })], stats);
     expect(body).toContain("Adds a loop.");
     expect(body).toContain("`src/a.ts:99` — Off-by-one in loop: Skips the last item.");
-    expect(cleanBody(stats)).toMatch(/^\*\*ApprovaBot\*\* · no issues found/);
+    expect(cleanBody(stats)).toMatch(/^\*\*ApprovaBot\*\* · no new issues/);
   });
 });
 
@@ -36,5 +36,14 @@ describe("restatePrompt", () => {
   it("lists still-open comments so a re-run doesn't repeat them", () => {
     expect(restatePrompt([])).not.toContain("still open");
     expect(restatePrompt(["src/a.py:20 `x` is never called"])).toContain("- src/a.py:20 `x` is never called");
+  });
+});
+
+import { verdict } from "../src/review.js";
+describe("verdict", () => {
+  it("approves only when nothing important was found, including issues still open from before", () => {
+    expect(verdict([])).toBe("APPROVE");
+    expect(verdict([f({ severity: "nit" }), f({ severity: "pre-existing" })])).toBe("APPROVE");
+    expect(verdict([f({ severity: "nit" }), f({ already_open: true })])).toBe("REQUEST_CHANGES");
   });
 });
