@@ -59,7 +59,7 @@ export async function runReview(req: ReviewRequest) {
       baseSha: compare.merge_base_commit.sha,
       claudeToken,
       deadlineMs: req.deadlineMs,
-      openComments: open.map((c) => `${c.path}:${c.line} ${c.title}`),
+      openComments: open.map(describeThread),
     });
 
     const stats: Stats = {
@@ -69,8 +69,10 @@ export async function runReview(req: ReviewRequest) {
     // Earlier comments are either still a problem (and keep blocking if important) or fixed
     // (and the bot resolves them, visibly). Nothing drops out silently.
     const stillOpen = new Set(result.still_open);
+    const withdrawnSet = new Set(result.withdrawn ?? []);
     const persisting = open.filter((_, i) => stillOpen.has(i + 1));
-    const fixed = open.filter((_, i) => !stillOpen.has(i + 1));
+    const withdrawn = open.filter((_, i) => withdrawnSet.has(i + 1));
+    const fixed = open.filter((_, i) => !stillOpen.has(i + 1) && !withdrawnSet.has(i + 1));
     const findings = sortFindings(result.findings);
     const event = verdict(findings, persisting);
     const blocking = findings.filter((f) => f.severity === "important").length + persisting.filter((c) => c.important).length;
@@ -115,13 +117,14 @@ export async function runReview(req: ReviewRequest) {
     // A push can land between the check above and the review: then this approval is of an
     // older commit, so withdraw it (the newer push gets its own review).
     if (event === "APPROVE") await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
-    await resolveFixed(octokit, owner, repo, pull, fixed, headSha, log);
+    await resolveFixed(octokit, owner, repo, pull, fixed, `Looks fixed at \`${headSha.slice(0, 7)}\`, so ApprovaBot resolved this. Reopen it if not.`, log);
+    await resolveFixed(octokit, owner, repo, pull, withdrawn, `ApprovaBot rechecked this at \`${headSha.slice(0, 7)}\` and accepts the reply above, so it withdrew this comment. Reopen it if that was wrong.`, log);
 
     const title = event === "APPROVE"
       ? findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
       : `Changes requested: ${blocking} important issue${blocking === 1 ? "" : "s"}`;
     await complete(event === "APPROVE" ? "success" : "neutral", title, result.summary || title);
-    log("reviewed", { event, autoMerge: armed, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
+    log("reviewed", { event, autoMerge: armed, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, withdrawn: withdrawn.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
     return { status: "reviewed" as const, findings: findings.length };
   } catch (err) {
     const reason = String((err as Error)?.message ?? err).slice(0, 1000);
@@ -137,13 +140,29 @@ export async function runReview(req: ReviewRequest) {
 }
 
 const THREADS = `query($owner:String!,$repo:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
-  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:1){nodes{databaseId author{login} body}}}}}}}`;
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:30){nodes{databaseId author{login __typename} authorAssociation body}}}}}}}`;
 
-export interface OpenThread { id: string; commentId: number; path: string; line: number | string; title: string; important: boolean }
+export interface OpenThread {
+  id: string; commentId: number; path: string; line: number | string; title: string; important: boolean;
+  /** The bot's comment as posted. */
+  comment: string;
+  /** Replies from people who can write to the repository; others are ignored, so outsiders can't argue a finding away. */
+  replies: Array<{ author: string; body: string }>;
+}
+
+const MAINTAINERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** One earlier comment and its maintainer replies, as the model is shown it. */
+export function describeThread(t: OpenThread): string {
+  const lines = [`${t.path}:${t.line} ${t.title}`, `   Comment: ${clip(t.comment, 1500).replace(/\s*\n\s*/g, " ")}`];
+  for (const r of t.replies) lines.push(`   Reply from @${r.author}: ${clip(r.body, 2000).replace(/\s*\n\s*/g, " ")}`);
+  return lines.join("\n");
+}
 
 /** The bot's own unresolved review threads. */
 async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr: number, slug: string): Promise<OpenThread[]> {
-  type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { nodes: Array<{ databaseId: number; author: { login: string } | null; body: string }> } };
+  type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { nodes: Array<{ databaseId: number; author: { login: string; __typename?: string } | null; authorAssociation?: string; body: string }> } };
   type Page = { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: Thread[] } } } };
   const open: OpenThread[] = [];
   let after: string | null = null;
@@ -154,7 +173,11 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
       const first = t.comments.nodes[0];
       const title = first && first.author?.login === slug ? titleOf(first.body) : null;
       if (!t.isResolved && title) {
-        open.push({ id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body) });
+        const replies = t.comments.nodes
+          .slice(1)
+          .filter((c) => c.author && c.author.__typename !== "Bot" && c.author.login !== slug && MAINTAINERS.has(c.authorAssociation ?? ""))
+          .map((c) => ({ author: c.author!.login, body: c.body }));
+        open.push({ id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body), comment: first.body, replies });
       }
     }
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
@@ -162,11 +185,11 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
   return open;
 }
 
-/** Resolve the bot's own threads that the new review found fixed, saying so in the thread. */
-async function resolveFixed(octokit: Octokit, owner: string, repo: string, pull: number, fixed: OpenThread[], headSha: string, log: NonNullable<ReviewRequest["log"]>) {
+/** Resolve the bot's own threads that the new review found fixed or withdrew, saying so in the thread. */
+async function resolveFixed(octokit: Octokit, owner: string, repo: string, pull: number, fixed: OpenThread[], message: string, log: NonNullable<ReviewRequest["log"]>) {
   for (const t of fixed) {
     try {
-      await octokit.rest.pulls.createReplyForReviewComment({ owner, repo, pull_number: pull, comment_id: t.commentId, body: `Looks fixed at \`${headSha.slice(0, 7)}\`, so ApprovaBot resolved this. Reopen it if not.` });
+      await octokit.rest.pulls.createReplyForReviewComment({ owner, repo, pull_number: pull, comment_id: t.commentId, body: message });
       await octokit.graphql(`mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}`, { id: t.id });
     } catch (err) {
       log("could not resolve thread", { thread: t.id, status: (err as { status?: number }).status });
