@@ -20,6 +20,10 @@ describe("routeEvent", () => {
     const comment = (body: string, author_association = "OWNER", type = "User") => ({
       ...repo, action: "created", issue: { number: 5, pull_request: {} }, comment: { id: 9, body, author_association, user: { login: "a", type } },
     });
+    expect(routeEvent("issue_comment", comment("@approvabot refresh summaries stack"), opts)).toMatchObject({summaries:"stack"});
+    expect(routeEvent("issue_comment", comment("@approvabot refresh summaries"), opts)).toMatchObject({summaries:"pull"});
+    expect(routeEvent("issue_comment", comment("@approvabot refresh summaries", "NONE"), opts)).toBeNull();
+    expect(routeEvent("issue_comment", comment("@someone refresh summaries stack"), opts)).toBeNull();
     expect(routeEvent("issue_comment", comment("@approvabot review please"), opts)).toMatchObject({ commentId: 9 });
     expect(routeEvent("issue_comment", comment("hey\n@ApprovaBot re-review"), opts)).not.toBeNull();
     expect(routeEvent("issue_comment", comment("@approvabot review", "NONE"), opts)).toBeNull();

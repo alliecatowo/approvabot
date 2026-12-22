@@ -1,3 +1,4 @@
+import { archiveReviews } from "../src/summaries.js";
 import { childrenOf, readStack } from "../src/stack.js";
 import { selected } from "../src/policy.js";
 import { waitUntil } from "@vercel/functions";
@@ -137,6 +138,8 @@ export async function POST(request: Request): Promise<Response> {
   const order = listed("APPROVABOT_REVIEW_REPOS")
     ? process.env.APPROVABOT_REVIEW_ORDER
     : undefined;
+  if (job?.summaries && (!order || process.env.PROVIDERS))
+    return new Response("ignored", { status: 202 });
   if (!job || (job.replyTo && !process.env.PROVIDERS && !order))
     return new Response("ignored", { status: 202 });
 
@@ -165,6 +168,26 @@ export async function POST(request: Request): Promise<Response> {
             content: "eyes",
           })
           .catch(() => {});
+      }
+      // Reformat existing App summaries only. No model calls, checks,
+      // approvals, thread mutations or auto-merge changes.
+      if (job.summaries) {
+        const client = await app.getInstallationOctokit(job.installationId);
+        const stack =
+          job.summaries === "stack"
+            ? await readStack(client, job.owner, job.repo, job.pull)
+            : null;
+        for (const number of stack?.layers.map((l) => l.number) ?? [job.pull]) {
+          const result = await archiveReviews(
+            client,
+            job.owner,
+            job.repo,
+            number,
+            slug,
+          );
+          log("review summaries", { number, ...result });
+        }
+        return;
       }
       if (
         job.commentId &&

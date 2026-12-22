@@ -8,6 +8,7 @@ export interface ReviewJob {
   /** Comment to acknowledge with a 👀 reaction. */
   commentId?: number;
   replyTo?: number;
+  summaries?: "pull" | "stack";
 }
 
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -50,6 +51,10 @@ export function routeEvent(event: string, payload: Payload, opts: { appId: numbe
       if (payload.action !== "created" || !payload.issue?.pull_request) return null;
       const c = payload.comment;
       if (c.user?.type === "Bot" || !TRUSTED.has(c.author_association)) return null;
+      const maintenance = /^@([a-z0-9-]+)\s+refresh summaries( stack)?$/i.exec(c.body?.trim() ?? "");
+      if (maintenance && ["approvabot", opts.slug.toLowerCase()].includes(maintenance[1].toLowerCase())) {
+        return { ...base, pull: payload.issue.number, trigger:"refresh summaries", commentId:c.id, summaries:maintenance[2] ? "stack" : "pull" };
+      }
       if (!mentionPattern(opts.slug).test(c.body ?? "")) return null;
       return { ...base, pull: payload.issue.number, trigger: `@${opts.slug} review by ${c.user.login}`, commentId: c.id };
     }

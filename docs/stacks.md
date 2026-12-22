@@ -72,3 +72,7 @@ The hosted reviewer reads excerpts of AGENTS.md, README.md and CONTRIBUTING.md a
 ```
 
 Lookup requests are bounded and optional. They use supported source and documentation paths only. Public upstream reads send no installation token. Missing context is not evidence that a prior blocker was wrong. The verifier does not run PR code or execute test suites.
+
+## Review history
+
+Earlier blockers are a snapshot of the review when submitted. Each link opens the current GitHub conversation, which may since have been resolved or reopened. On hosted mixed-provider installations, a trusted maintainer can use `@approvabot refresh summaries` or `@approvabot refresh summaries stack` to relabel older App lists as historical. This edits the App's review text only. It does not run inference, resolve threads, change verdicts, or enable auto-merge.

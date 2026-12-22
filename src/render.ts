@@ -33,14 +33,28 @@ export function header(stats: Stats, issues: number): string {
   return `**ApprovaBot** · ${what} · reviewed ${stats.files} file${stats.files === 1 ? "" : "s"} (+${stats.additions}/−${stats.deletions}) at \`${stats.headSha.slice(0, 7)}\``;
 }
 
+export function earlierBlockers(rows: string[]): string {
+  return [
+    "<details>",
+    "<summary>Earlier findings that blocked this review when submitted (" + rows.length + ")</summary>",
+    "",
+    "This list is historical. Follow each link for the current conversation status.",
+    "",
+    ...rows,
+    "",
+    "</details>",
+  ].join("\n");
+}
+
 export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Array<{ path: string; line: number | string; title: string; commentId?:number }> = []): string {
   const lines = [header(stats, findings.length + stillOpen.length), "", result.summary.trim()];
   if (stillOpen.length) {
-    lines.push("", `Still unresolved from an earlier review, and still blocking:`);
+    const rows: string[] = [];
     for (const f of stillOpen) {
       const label = "\`" + f.path + ":" + f.line + "\`";
-      lines.push("- " + (f.commentId ? "[" + label + "](#discussion_r" + f.commentId + ")" : label) + " — " + f.title);
+      rows.push("- " + (f.commentId ? "[" + label + "](#discussion_r" + f.commentId + ")" : label) + " — " + f.title);
     }
+    lines.push("", earlierBlockers(rows));
   }
   if (inBody.length) {
     lines.push("");
