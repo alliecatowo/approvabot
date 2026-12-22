@@ -40,16 +40,39 @@ export function exhausted(error) {
   );
 }
 
-export async function ordered(order, invoke) {
-  const names = order.split(",").map((s) => s.trim());
+// Labels select a suffix on a fixed set of credential variables. They never
+// select arbitrary secret names or change the provider's API endpoint.
+function slot(spec) {
+  const match =
+    /^(claude|codex)(?::(api|oauth|wif)(?::([A-Z][A-Z0-9_]{0,39}))?)?$/.exec(
+      spec,
+    );
+  if (!match) throw new Error("Invalid provider order");
+  const [, provider, mode, label] = match;
+  const auth =
+    mode ||
+    process.env[provider === "claude" ? "CLAUDE_AUTH" : "CODEX_AUTH"] ||
+    "api";
   if (
-    new Set(names).size !== names.length ||
-    names.some((n) => !["claude", "codex"].includes(n))
+    !["api", "wif", "oauth"].includes(auth) ||
+    (provider === "codex" && auth === "oauth" && label)
   )
     throw new Error("Invalid provider order");
-  for (const name of names) {
+  const key = (name) => (label ? name + "_" + label : name);
+  return { provider, auth, key, id: [provider, auth, label].join(":") };
+}
+
+export async function ordered(order, invoke) {
+  const names = order.split(",").map((s) => s.trim());
+  const slots = names.map(slot);
+  if (
+    new Set(slots.map((s) => s.id)).size !== slots.length ||
+    slots.length > 12
+  )
+    throw new Error("Invalid provider order");
+  for (const [index, name] of names.entries()) {
     try {
-      return { provider: name, output: await invoke(name) };
+      return { provider: slots[index].provider, output: await invoke(name) };
     } catch (error) {
       if (!exhausted(error))
         throw new Error(
@@ -66,8 +89,8 @@ export async function ordered(order, invoke) {
 }
 
 // OAuth stays with the vendor CLI. No GitHub or other provider credentials in the child.
-async function cli(claude, prompt) {
-  const oauth = claude ? required("CLAUDE_CODE_OAUTH_TOKEN") : undefined;
+async function cli(claude, prompt, key) {
+  const oauth = claude ? required(key("CLAUDE_CODE_OAUTH_TOKEN")) : undefined;
   const cwd = await mkdtemp(join(tmpdir(), "approvabot-"));
   const env = { PATH: process.env.PATH, HOME: claude ? cwd : process.env.HOME };
   if (claude) env.CLAUDE_CODE_OAUTH_TOKEN = oauth;
@@ -127,27 +150,30 @@ async function cli(claude, prompt) {
 }
 
 export async function generate(name, prompt) {
-  const claude = name === "claude";
-  const auth = process.env[claude ? "CLAUDE_AUTH" : "CODEX_AUTH"] || "api";
-  if (auth === "oauth") return cli(claude, prompt);
+  const { provider, auth, key } = slot(name);
+  const claude = provider === "claude";
+  if (auth === "oauth") return cli(claude, prompt, key);
   if (!["api", "wif"].includes(auth)) throw new Error("Unknown auth");
   const options = { maxRetries: 0, timeout: 150000 };
   if (claude) {
     const credentials =
       auth === "api"
-        ? { apiKey: required("ANTHROPIC_API_KEY") }
+        ? { apiKey: required(key("ANTHROPIC_API_KEY")) }
         : {
             apiKey: null,
             authToken: (
               await oidcFederationProvider({
-                identityTokenProvider: () => identity("ANTHROPIC_AUDIENCE"),
-                federationRuleId: required("ANTHROPIC_FEDERATION_RULE_ID"),
-                organizationId: required("ANTHROPIC_ORGANIZATION_ID"),
+                identityTokenProvider: () =>
+                  identity(key("ANTHROPIC_AUDIENCE")),
+                federationRuleId: required(key("ANTHROPIC_FEDERATION_RULE_ID")),
+                organizationId: required(key("ANTHROPIC_ORGANIZATION_ID")),
                 serviceAccountId:
-                  process.env.ANTHROPIC_SERVICE_ACCOUNT_ID || undefined,
-                workspaceId: process.env.ANTHROPIC_WORKSPACE_ID || undefined,
+                  process.env[key("ANTHROPIC_SERVICE_ACCOUNT_ID")] || undefined,
+                workspaceId:
+                  process.env[key("ANTHROPIC_WORKSPACE_ID")] || undefined,
                 baseURL: "https://api.anthropic.com",
-                fetch,
+                fetch: (url, opts) =>
+                  fetch(url, { ...opts, signal: AbortSignal.timeout(10000) }),
               })()
             ).token,
           };
@@ -166,20 +192,22 @@ export async function generate(name, prompt) {
   }
   const credentials =
     auth === "api"
-      ? { apiKey: required("OPENAI_API_KEY") }
+      ? { apiKey: required(key("OPENAI_API_KEY")) }
       : {
           workloadIdentity: {
-            identityProviderId: required("OPENAI_IDENTITY_PROVIDER_ID"),
-            serviceAccountId: required("OPENAI_SERVICE_ACCOUNT_ID"),
+            identityProviderId: required(key("OPENAI_IDENTITY_PROVIDER_ID")),
+            serviceAccountId: required(key("OPENAI_SERVICE_ACCOUNT_ID")),
             provider: {
               tokenType: "id",
-              getToken: () => identity("OPENAI_AUDIENCE"),
+              getToken: () => identity(key("OPENAI_AUDIENCE")),
             },
           },
         };
   const response = await new OpenAI({
     ...options,
     ...credentials,
+    organization: process.env[key("OPENAI_ORGANIZATION")] || null,
+    project: process.env[key("OPENAI_PROJECT")] || null,
   }).responses.create({
     model: process.env.CODEX_MODEL || "gpt-5.2-codex",
     input: prompt,

@@ -85,3 +85,22 @@ Keep the existing [Vercel setup](../README.md#running-your-own). Setting `PROVID
 ## Costs
 
 The software is open source. Actions runs consume runner time, including reruns. Standard GitHub-hosted runners in public repositories are free. Private repositories draw on included minutes and may incur charges. You pay for your own infrastructure and provider usage under your plan. See [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). No paid managed plan is required.
+
+## Ordered credential profiles
+
+Each comma-separated entry accepts a provider, optional authentication method and optional uppercase suffix. A bare provider retains its existing environment settings. Explicit methods override them. The following order tries two Claude keys, a Claude federation rule, an OpenAI organization key, a second OpenAI federation identity and finally the local Codex CLI.
+
+```yaml
+with:
+  providers: claude:api:PRIMARY,claude:api:SECONDARY,claude:wif,codex:api:ORG,codex:wif:TEAM,codex:oauth
+```
+
+Supply `ANTHROPIC_API_KEY_PRIMARY`, `ANTHROPIC_API_KEY_SECONDARY`, unsuffixed Claude WIF variables, `OPENAI_API_KEY_ORG`, `OPENAI_IDENTITY_PROVIDER_ID_TEAM`, `OPENAI_SERVICE_ACCOUNT_ID_TEAM` and `OPENAI_AUDIENCE_TEAM`. Optional OpenAI routing headers use `OPENAI_ORGANIZATION_ORG` and `OPENAI_PROJECT_ORG` for the ORG key. Apply the same suffix to every variable belonging to a named credential, including `CLAUDE_CODE_OAUTH_TOKEN` for Claude OAuth. Codex OAuth uses one signed-in CLI per host. Omit it on ephemeral runners. Use only credentials authorized for this repository and workload. Never put key material in the order string.
+
+There are at most 12 distinct slots. An exhausted slot advances immediately. An invalid credential, failed trust exchange or malformed result stops the review. Published attribution shows the provider only.
+
+## Counting reviews with the installed App
+
+Set `APPROVABOT_REVIEW_REPOS` to exact comma-separated repository names and `APPROVABOT_REVIEW_ORDER` to e.g. `claude:wif,codex:wif`. Leave `PROVIDERS` unset. The App submits the required check and review with an installation client. Concrete findings block approval. Unlisted repositories retain the Claude sandbox. Set `APPROVABOT_AUTO_MERGE_REPOS` separately to allow the App to request native auto-merge on protected branches with required checks. No user token is used for this path. Existing manual auto-merge requests are left alone. Disable personal merge scripts separately.
+
+While the App is installed, use the Action in manual preview mode to test credentials without sending duplicate reviews.

@@ -217,3 +217,69 @@ it.each(["claude", "codex"])("exchanges GitHub OIDC for %s", async (name) => {
     vi.unstubAllEnvs();
   }
 });
+
+it("tries multiple key slots in order and does not disclose slot labels in public attribution", async () => {
+  const send = vi.fn();
+  for (const key of [
+    "ANTHROPIC_API_KEY_A",
+    "ANTHROPIC_API_KEY_B",
+    "OPENAI_API_KEY_ORG",
+    "OPENAI_API_KEY_PERSONAL",
+  ]) {
+    vi.stubEnv(key, key);
+    send.mockResolvedValueOnce(
+      key.endsWith("PERSONAL")
+        ? Response.json({
+            object: "response",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "OK" }],
+              },
+            ],
+          })
+        : Response.json(
+            { error: { type: "rate_limit_error", message: "quota" } },
+            { status: 429 },
+          ),
+    );
+  }
+  vi.stubGlobal("fetch", send);
+  try {
+    expect(
+      await ordered(
+        "claude:api:A,claude:api:B,codex:api:ORG,codex:api:PERSONAL",
+        (name) => generate(name, "test"),
+      ),
+    ).toEqual({ provider: "codex", output: "OK" });
+    expect(
+      send.mock.calls.map(([, opts]) => {
+        const h = new Headers(opts.headers);
+        return h.get("x-api-key") || h.get("authorization");
+      }),
+    ).toEqual([
+      "Bearer ANTHROPIC_API_KEY_A",
+      "Bearer ANTHROPIC_API_KEY_B",
+      "Bearer OPENAI_API_KEY_ORG",
+      "Bearer OPENAI_API_KEY_PERSONAL",
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+it("supports distinct federated identities and OAuth in one chain", async () => {
+  const attempt = vi
+    .fn()
+    .mockRejectedValueOnce({ status: 429 })
+    .mockRejectedValueOnce({ status: 429 })
+    .mockResolvedValue("done");
+  expect(
+    await ordered("codex:wif:TEAM,codex:wif:BACKUP,codex:oauth", attempt),
+  ).toEqual({ provider: "codex", output: "done" });
+  expect(attempt).toHaveBeenCalledTimes(3);
+  await expect(ordered("claude:api,claude", attempt)).rejects.toThrow(
+    "Invalid provider order",
+  );
+});

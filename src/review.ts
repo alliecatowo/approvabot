@@ -1,3 +1,5 @@
+import { assess } from "../portable/review.mjs";
+import type { ReviewResult } from "./sandbox.js";
 import type { App } from "octokit";
 import { claudeAccessToken } from "./anthropic.js";
 import { disableAutoMerge, enableAutoMerge } from "./automerge.js";
@@ -19,6 +21,9 @@ export interface ReviewRequest {
   repo: string;
   pull: number;
   trigger: string;
+  autoMerge?: boolean;
+  order?: string;
+  replyTo?: number;
   deadlineMs: number;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
 }
@@ -30,12 +35,12 @@ export async function runReview(req: ReviewRequest) {
   const log = req.log ?? (() => {});
   const octokit = await req.app.getInstallationOctokit(req.installationId);
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
-  if (pr.state !== "open" || pr.head.repo?.full_name !== pr.base.repo.full_name) return { status: "skipped" as const };
+  if (pr.state !== "open" || pr.draft || !pr.head.repo || pr.head.repo?.full_name !== pr.base.repo.full_name) return { status: "skipped" as const };
   const headSha = pr.head.sha;
 
   const { data: check } = await octokit.rest.checks.create({
     owner, repo, name: CHECK_NAME, head_sha: headSha, status: "in_progress",
-    output: { title: "Reviewing…", summary: `Claude Code is reviewing this pull request (triggered by ${req.trigger}).` },
+    output: { title: "Reviewing…", summary: `ApprovaBot is reviewing this pull request (triggered by ${req.trigger}).` },
   });
   const complete = (conclusion: "success" | "neutral", title: string, summary: string) =>
     octokit.rest.checks.update({ owner, repo, check_run_id: Number(check.id), status: "completed", conclusion, output: { title, summary } });
@@ -60,27 +65,42 @@ export async function runReview(req: ReviewRequest) {
   if (first !== null) return duplicate(first);
 
   try {
-    const [{ data: compare }, files, readToken, claudeToken] = await Promise.all([
-      octokit.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${pr.base.sha}...${headSha}`, per_page: 1 }),
-      octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: pull, per_page: 100 }),
-      // Read-only, this repository only, expires within the hour: all the sandbox needs to clone.
-      req.app.octokit.rest.apps
-        .createInstallationAccessToken({ installation_id: req.installationId, repositories: [repo], permissions: { contents: "read" } })
-        .then((r) => r.data.token),
-      claudeAccessToken(),
-    ]);
-
-    await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
+    const files = await octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: pull, per_page: 100 });
     const open = await openBotThreads(octokit, owner, repo, pull, slug);
-    const result = await reviewInSandbox({
-      repoUrl: `https://github.com/${owner}/${repo}.git`,
-      readToken,
-      headSha,
-      baseSha: compare.merge_base_commit.sha,
-      claudeToken,
-      deadlineMs: req.deadlineMs,
-      openComments: open.map(describeThread),
-    });
+    if (req.replyTo && !open.some(t=>t.commentId===req.replyTo)) {
+      await complete("neutral","Unrelated reply","No open ApprovaBot thread matched.");
+      return {status:"skipped" as const};
+    }
+    await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
+    let result: ReviewResult;
+    let provider = "Claude Code";
+    const answers = new Map<number,string>();
+    if (req.order) {
+      const assessment = await assess(octokit, {owner,repo,pull_number:pull},pr,
+        files.map(({filename,patch,additions,deletions})=>({filename,patch,additions,deletions})),
+        open.map(t=>({...t,needsReply:t.commentId===req.replyTo})),req.order);
+      provider = assessment.provider;
+      const fixed = new Set<string>();
+      for (const d of assessment.result.decisions) {
+        if (d.resolve) fixed.add(d.thread.id);
+        else if (d.thread.commentId === req.replyTo) answers.set(d.thread.commentId,d.message);
+      }
+      result = {
+        summary:assessment.result.summary,
+        findings:assessment.result.comments.map(c=>({
+          severity:"important",path:c.path,line:c.line,title:"Change requested",
+          body:c.body.slice(c.body.indexOf("\n")+1),
+        })),
+        still_open:open.flatMap((t,i)=>fixed.has(t.id)?[]:[i+1])
+      };
+    } else {
+      const [{data:compare},readToken,claudeToken] = await Promise.all([
+        octokit.rest.repos.compareCommitsWithBasehead({owner,repo,basehead:`${pr.base.sha}...${headSha}`,per_page:1}),
+        req.app.octokit.rest.apps.createInstallationAccessToken({installation_id:req.installationId,repositories:[repo],permissions:{contents:"read"}}).then(r=>r.data.token),
+        claudeAccessToken()
+      ]);
+      result = await reviewInSandbox({repoUrl:`https://github.com/${owner}/${repo}.git`,readToken,headSha,baseSha:compare.merge_base_commit.sha,claudeToken,deadlineMs:req.deadlineMs,openComments:open.map(describeThread)});
+    }
 
     const stats: Stats = {
       headSha, files: files.length,
@@ -102,7 +122,7 @@ export async function runReview(req: ReviewRequest) {
     const inBody = findings.filter((f) => !inline.includes(f));
 
     const { data: latest } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
-    if (latest.head.sha !== headSha) {
+    if (latest.head.sha !== headSha || latest.base.sha !== pr.base.sha || latest.base.ref !== pr.base.ref || latest.state !== "open" || latest.draft) {
       await complete("neutral", "Superseded by a newer push", result.summary);
       return { status: "superseded" as const };
     }
@@ -110,18 +130,19 @@ export async function runReview(req: ReviewRequest) {
     const later = await yieldTo();
     if (later !== null) return duplicate(later);
 
+    if (req.order && JSON.stringify(open) !== JSON.stringify(await openBotThreads(octokit,owner,repo,pull,slug))) throw new Error("Conversation changed during review");
     const base = { owner, repo, pull_number: pull, commit_id: headSha, event };
     const persistingImportant = persisting.filter((c) => c.important);
-    const body = findings.length || persistingImportant.length
+    const body = (findings.length || persistingImportant.length
       ? reviewBody(result, findings, inBody, stats, persistingImportant)
-      : cleanBody(stats);
+      : cleanBody(stats)).replace("Review by Claude Code.",`Review by ${provider}.`);
     const comments = inline.map((f) => ({ path: f.path, line: f.line, side: "RIGHT" as const, body: commentBody(f) }));
     const is422 = (err: unknown) => (err as { status?: number }).status === 422;
     const target = { owner, repo, nodeId: latest.node_id, baseRef: latest.base.ref, headSha };
     // Approving: let GitHub merge once the branch's rules pass (turned on before the approval,
     // while the PR can't merge yet). Requesting changes: take back auto-merge ApprovaBot turned on.
-    const armed = event === "APPROVE" && !latest.auto_merge && (await enableAutoMerge(octokit, target, log));
-    if (event === "REQUEST_CHANGES" && latest.auto_merge?.enabled_by?.login === `${slug}[bot]`) {
+    const armed = Boolean(req.autoMerge) && event === "APPROVE" && !latest.auto_merge && (await enableAutoMerge(octokit, target, log));
+    if (req.autoMerge && event === "REQUEST_CHANGES" && latest.auto_merge?.enabled_by?.login === `${slug}[bot]`) {
       await disableAutoMerge(octokit, latest.node_id, log);
     }
     try {
@@ -129,7 +150,7 @@ export async function runReview(req: ReviewRequest) {
         // GitHub rejects the whole review if it can't place one comment, so retry with every finding
         // in the body. The verdict stands: only nits and pre-existing bugs can be in an approval.
         if (!is422(err) || !comments.length) throw err;
-        await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant) });
+        await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant).replace("Review by Claude Code.",`Review by ${provider}.`) });
       });
     } catch (err) {
       if (armed) await disableAutoMerge(octokit, latest.node_id, log);
@@ -140,6 +161,7 @@ export async function runReview(req: ReviewRequest) {
     // A push can land between the check above and the review: then this approval is of an
     // older commit, so withdraw it (the newer push gets its own review).
     if (event === "APPROVE") await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
+    for (const [comment_id,answer] of answers) await octokit.rest.pulls.createReplyForReviewComment({owner,repo,pull_number:pull,comment_id,body:answer});
     await resolveFixed(octokit, owner, repo, pull, fixed, `Looks fixed at \`${headSha.slice(0, 7)}\`, so ApprovaBot resolved this. Reopen it if not.`, log);
     await resolveFixed(octokit, owner, repo, pull, withdrawn, `ApprovaBot rechecked this at \`${headSha.slice(0, 7)}\` and accepts the reply above, so it withdrew this comment. Reopen it if that was wrong.`, log);
 
@@ -150,7 +172,7 @@ export async function runReview(req: ReviewRequest) {
     log("reviewed", { event, autoMerge: armed, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, withdrawn: withdrawn.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
     return { status: "reviewed" as const, findings: findings.length };
   } catch (err) {
-    const reason = String((err as Error)?.message ?? err).slice(0, 1000);
+    const reason = req.order && (err as {request?: unknown}).request ? "GitHub request failed" : String((err as Error)?.message ?? err).slice(0, 1000);
     log("review error", { error: reason, submitted: submitted?.event });
     if (submitted) {
       const what = submitted.event === "APPROVE" ? "Approved" : "Changes requested";
@@ -163,10 +185,10 @@ export async function runReview(req: ReviewRequest) {
 }
 
 const THREADS = `query($owner:String!,$repo:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
-  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:30){nodes{databaseId author{login __typename} authorAssociation body}}}}}}}`;
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{commit{oid} databaseId author{login __typename} authorAssociation body}}}}}}}`;
 
 export interface OpenThread {
-  id: string; commentId: number; path: string; line: number | string; title: string; important: boolean;
+  commit?:string; id: string; commentId: number; path: string; line: number | string; title: string; important: boolean;
   /** The bot's comment as posted. */
   comment: string;
   /** Replies from people who can write to the repository; others are ignored, so outsiders can't argue a finding away. */
@@ -185,7 +207,7 @@ export function describeThread(t: OpenThread): string {
 
 /** The bot's own unresolved review threads. */
 async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr: number, slug: string): Promise<OpenThread[]> {
-  type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { nodes: Array<{ databaseId: number; author: { login: string; __typename?: string } | null; authorAssociation?: string; body: string }> } };
+  type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { pageInfo?:{hasNextPage:boolean};nodes: Array<{ commit?:{oid:string};databaseId: number; author: { login: string; __typename?: string } | null; authorAssociation?: string; body: string }> } };
   type Page = { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: Thread[] } } } };
   const open: OpenThread[] = [];
   let after: string | null = null;
@@ -196,11 +218,12 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
       const first = t.comments.nodes[0];
       const title = first && first.author?.login === slug ? titleOf(first.body) : null;
       if (!t.isResolved && title) {
+        if(t.comments.pageInfo?.hasNextPage) throw new Error("Thread too long");
         const replies = t.comments.nodes
           .slice(1)
           .filter((c) => c.author && c.author.__typename !== "Bot" && c.author.login !== slug && MAINTAINERS.has(c.authorAssociation ?? ""))
           .map((c) => ({ author: c.author!.login, body: c.body }));
-        open.push({ id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body), comment: first.body, replies });
+        open.push({ commit:first.commit?.oid,id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body), comment: first.body, replies });
       }
     }
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;

@@ -13,7 +13,7 @@ export function GET() {
   const status = {
     endpoint: "ApprovaBot webhook; GitHub sends POSTs here",
     github_app: Boolean(process.env.GITHUB_APP_ID && process.env.GITHUB_APP_PRIVATE_KEY && process.env.GITHUB_WEBHOOK_SECRET),
-    engine: process.env.PROVIDERS ? "portable" : "sandbox",
+    engine: process.env.PROVIDERS ? "portable" : process.env.APPROVABOT_REVIEW_ORDER ? "mixed" : "sandbox",
     anthropic: federationConfig(process.env) ? "federation" : process.env.ANTHROPIC_API_KEY ? "api" : "none",
     openai: process.env.OPENAI_IDENTITY_PROVIDER_ID ? "federation" : process.env.OPENAI_API_KEY ? "api" : "none",
   };
@@ -35,7 +35,9 @@ export async function POST(request: Request): Promise<Response> {
   const payload = JSON.parse(body);
   const { app, appId, slug } = await getApp();
   const job = routeEvent(event, payload, { appId, slug });
-  if (!job || (job.replyTo && !process.env.PROVIDERS)) return new Response("ignored", { status: 202 });
+  const listed = (key:string) => job && process.env[key]?.split(",").map(s=>s.trim()).includes(job.owner+"/"+job.repo);
+  const order = listed("APPROVABOT_REVIEW_REPOS") ? process.env.APPROVABOT_REVIEW_ORDER : undefined;
+  if (!job || (job.replyTo && !process.env.PROVIDERS && !order)) return new Response("ignored", { status: 202 });
 
   const started = Date.now();
   const log = (msg: string, extra: Record<string, unknown> = {}) =>
@@ -59,6 +61,7 @@ export async function POST(request: Request): Promise<Response> {
       }
       const outcome = await runReview({
         app, installationId: job.installationId, slug, owner: job.owner, repo: job.repo, pull: job.pull,
+        autoMerge:Boolean(listed("APPROVABOT_AUTO_MERGE_REPOS")),order,replyTo:job.replyTo,
         trigger: job.trigger, deadlineMs: started + (MAX_DURATION_S - 15) * 1000, log,
       });
       log("done", outcome as unknown as Record<string, unknown>);

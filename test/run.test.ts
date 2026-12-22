@@ -9,11 +9,11 @@ const nit: Finding = { path: "a.ts", line: 1, severity: "nit", title: "Typo", bo
 const found = (findings: Finding[]) => vi.mocked(reviewInSandbox).mockResolvedValue({ summary: "ok", findings, still_open: [] });
 const http = (status: number, message: string) => Object.assign(new Error(message), { status });
 
-interface MergeSetup { autoMerge?: { enabled_by: { login: string } } | null; rules?: unknown[]; classic?: unknown; allowAutoMerge?: boolean }
+interface MergeSetup { order?:string; enabled?:boolean; autoMerge?: { enabled_by: { login: string } } | null; rules?: unknown[]; classic?: unknown; allowAutoMerge?: boolean }
 
 function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = {}) {
   const pr = {
-    state: "open", node_id: "PR_1", auto_merge: merge.autoMerge ?? null,
+    state: "open", changed_files:1,node_id: "PR_1", auto_merge: merge.autoMerge ?? null,
     head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", ref: "main", repo: { full_name: "o/r" } },
   };
   const rules = merge.rules ?? [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
@@ -41,12 +41,13 @@ function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = 
     getInstallationOctokit: async () => ({ rest, paginate, graphql }),
     octokit: { rest: { apps: { createInstallationAccessToken: async () => ({ data: { token: "read" } }) } } },
   };
-  const run = () => runReview({ app: app as never, installationId: 1, slug, owner: "o", repo: "r", pull: 1, trigger: "test", deadlineMs: Date.now() + 60_000 });
+  const run = () => runReview({ order:merge.order,autoMerge:merge.enabled??true,app: app as never, installationId: 1, slug, owner: "o", repo: "r", pull: 1, trigger: "test", deadlineMs: Date.now() + 60_000 });
   const mutations = () => graphql.mock.calls.filter(([q]) => q.startsWith("mutation")).map(([q, vars]) => ({ name: /\{(\w+)\(/.exec(q)![1], vars }));
   return { rest, paginate, graphql, mutations, run };
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   found([]);
 });
 
@@ -120,6 +121,12 @@ describe("auto-merge", () => {
     expect(enabledAt).toBeLessThan(rest.pulls.createReview.mock.invocationCallOrder[0]!);
   });
 
+  it("leaves repositories outside the deployment allowlist alone",async()=>{
+    const {run,mutations}=fake([],"approvabot",{enabled:false});
+    await run();
+    expect(mutations()).toEqual([]);
+  });
+
   it("accepts required checks from classic branch protection", async () => {
     const { mutations, run } = fake([], "approvabot", { rules: [], classic: { required_status_checks: { contexts: ["ci"], checks: [] } } });
     await run();
@@ -169,3 +176,19 @@ describe("auto-merge", () => {
     expect(rest.pulls.createReview.mock.calls[0]![0].event).toBe("APPROVE");
   });
 });
+
+
+it("submits a single installation approval after the primary exhausts its credits",async()=>{
+  const {rest,run,mutations} = fake([], "approvabot", {order:"claude:api,codex:api"})
+  vi.stubEnv("ANTHROPIC_API_KEY","dummy")
+  vi.stubEnv("OPENAI_API_KEY","dummy")
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(Response.json({error:{message:"Credit balance is too low"}},{status:400}))
+    .mockResolvedValueOnce(Response.json({object:"response",status:"completed",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify({summary:"ok",findings:[],decisions:[]})}]}]})))
+  try {
+    expect(await run()).toMatchObject({status:"reviewed"})
+    expect(rest.pulls.createReview).toHaveBeenCalledOnce()
+    expect(rest.pulls.createReview).toHaveBeenCalledWith(expect.objectContaining({body:expect.stringContaining("Review by codex."),event:"APPROVE",commit_id:"head000"}))
+    expect(mutations().map(m=>m.name)).toEqual(["enablePullRequestAutoMerge"])
+    expect(reviewInSandbox).not.toHaveBeenCalled()
+  }finally{vi.unstubAllEnvs();vi.unstubAllGlobals()}
+})

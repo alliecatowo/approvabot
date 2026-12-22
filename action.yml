@@ -5,7 +5,7 @@ branding:
   color: purple
 inputs:
   providers:
-    description: Ordered list of claude and/or codex
+    description: Ordered provider slots, e.g. claude:wif,codex:api:TEAM,codex:wif
     default: claude
   pr:
     description: Pull request number for manual runs
@@ -29,7 +29,7 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-        if [[ "${CLAUDE_AUTH:-}" == oauth ]]; then
+        if [[ "${CLAUDE_AUTH:-}" == oauth || "$PROVIDERS" == *claude:oauth* ]]; then
           node node_modules/@anthropic-ai/claude-code/install.cjs
         fi
         node portable/run.mjs
