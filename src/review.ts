@@ -109,7 +109,10 @@ export async function runReview(req: ReviewRequest) {
     const answers = new Map<number,string>();
     if (req.order) {
       const patches = files.map(({filename,patch,additions,deletions,status,previous_filename})=>({filename,patch,additions,deletions,status,previous_filename}));
-      const partial = await partialReport(pr,patches,req.order,req.deadlineMs-30000);
+      const partial = await partialReport(pr,patches,req.order,req.deadlineMs-30000,undefined,async output=>{
+        await octokit.rest.checks.update({owner,repo,check_run_id:Number(check.id),status:"in_progress",output})
+          .catch(()=>log("could not report batch progress"));
+      });
       if (partial) {
         await complete("failure",partial.title,partial.summary);
         return {status:"incomplete" as const};

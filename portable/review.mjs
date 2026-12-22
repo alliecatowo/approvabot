@@ -432,6 +432,7 @@ export async function partialReport(
   order,
   deadline,
   invoke = generate,
+  progress = async (status) => {},
 ) {
   const { completePatch } = await import("./coverage.mjs");
   let gap;
@@ -466,8 +467,27 @@ export async function partialReport(
     }
   };
   const batches = partition(available);
+  let finished = 0;
+  const update = async () => {
+    await progress({
+      title:
+        "Partial review · " +
+        finished +
+        " of " +
+        batches.length +
+        " batches complete",
+      summary:
+        gap +
+        "\n\n" +
+        reviewed +
+        " files inspected so far. " +
+        failures.length +
+        " batches failed. This check cannot approve the PR.",
+    });
+  };
   let next = 0,
     reviewed = 0;
+  await update();
   async function worker() {
     while (next < batches.length && Date.now() + 15000 < deadline) {
       const index = next++,
@@ -501,12 +521,17 @@ export async function partialReport(
         excluded.push(...batch);
         if (exhaustedSlots.size === order.split(",").length) return;
       }
+      if (++finished % 3 === 0) await update();
     }
   }
   await Promise.all(
     Array.from({ length: Math.min(3, batches.length) }, worker),
   );
   excluded.push(...batches.slice(next).flat());
+  const truncate = (text) =>
+    text.length <= 15500
+      ? text
+      : text.slice(0, 15500) + "\n\n… Check output truncated.";
   return {
     title:
       "Incomplete review · " +
@@ -514,30 +539,37 @@ export async function partialReport(
       " of " +
       pr.changed_files +
       " files inspected",
-    summary: [
-      gap,
-      "No approval, merge or thread updates. " +
-        (providers.size
-          ? "Partial analysis by " + [...providers].join(", ") + "."
-          : "No model completed a batch."),
-      failures.length
-        ? "Failed batches: " + failures.sort((a, b) => a - b).join(", ")
-        : "",
-      findings.length
-        ? "### Potential findings (" +
-          findings.length +
-          ")\n" +
-          findings.join("\n")
-        : "",
-      excluded.length
-        ? "### Unreviewed files (" +
+    summary: truncate(
+      [
+        gap,
+        reviewed +
+          " files inspected, " +
           excluded.length +
-          ")\n" +
-          excluded.map((f) => "- `" + label(f) + "`").join("\n")
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n")
-      .slice(0, 15000),
+          " excluded, " +
+          findings.length +
+          " potential findings.",
+        "No approval, merge or thread updates. " +
+          (providers.size
+            ? "Partial analysis by " + [...providers].join(", ") + "."
+            : "No model completed a batch."),
+        failures.length
+          ? "Failed batches: " + failures.sort((a, b) => a - b).join(", ")
+          : "",
+        findings.length
+          ? "### Potential findings (" +
+            findings.length +
+            ")\n" +
+            findings.join("\n")
+          : "",
+        excluded.length
+          ? "### Unreviewed files (" +
+            excluded.length +
+            ")\n" +
+            excluded.map((f) => "- `" + label(f) + "`").join("\n")
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    ),
   };
 }
