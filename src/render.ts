@@ -1,7 +1,7 @@
 import type { Finding, ReviewResult } from "./sandbox.js";
 
-const LABEL = { important: "🔴 Important", "pre-existing": "🟣 Pre-existing", nit: "🟡 Nit" } as const;
-const ORDER = { important: 0, "pre-existing": 1, nit: 2 } as const;
+const LABEL = { recommendation:"🟡 Recommendation",info:"🔵 Information", important: "🔴 Important", "pre-existing": "🟣 Pre-existing", nit: "🟡 Nit" } as const;
+const ORDER = { recommendation:1,info:3, important: 0, "pre-existing": 1, nit: 2 } as const;
 const FOOTER = "<sub>Review by Claude Code. ApprovaBot approves when it finds nothing important and requests changes otherwise; every push is reviewed again. Comment `@approvabot review` to re-run.</sub>";
 
 export interface Stats {

@@ -1,3 +1,4 @@
+import {buildContext} from "./context.js";
 import { stackParent, readStack, stackConfig, stackKey, stackLabel, eligibleLayer, lowerApprovals } from "./stack.js";
 import { createHash } from "node:crypto";
 import { durable, enqueue, type Snapshot, type FileChange } from "./jobs.js";
@@ -103,7 +104,8 @@ export async function runReview(req: ReviewRequest) {
       await complete("neutral","Advisory review",advisory.status);
       return advisory;
     }
-    const open = await openBotThreads(octokit, owner, repo, pull, slug);
+    const closed:{path:string;title:string}[]=[];
+    const open = await openBotThreads(octokit, owner, repo, pull, slug,closed);
     if (!req.resume && req.replyTo && !open.some(t=>t.commentId===req.replyTo && t.needsReply)) {
       await complete("neutral","Unrelated reply","No open ApprovaBot thread matched.");
       return {status:"skipped" as const};
@@ -120,7 +122,7 @@ export async function runReview(req: ReviewRequest) {
       trunk:stack.trunk,current:pull,
       dependencies:stack.layers.slice(0,stack.index).map(l=>({pull:l.number,title:l.title,head:l.headRefOid}))
     }:undefined;
-    const conversation=createHash("sha256").update(JSON.stringify([open,stackKey(stack),config,stackContext])).digest("hex");
+    const conversation=createHash("sha256").update(JSON.stringify(["verification-v1",open,stackKey(stack),config,stackContext,pr.title,pr.body])).digest("hex");
     const refreshed=req.resume && conversation!==req.resume.conversation;
     if(refreshed) log("Restarting the review with current stack and discussion");
     let native=req.resume?.native ?? false;
@@ -145,7 +147,10 @@ export async function runReview(req: ReviewRequest) {
     let provider = "Claude Code";
     const resolutions = new Map<string,string>();
     const answers = new Map<number,string>();
+    let saveMemory:(()=>Promise<void>)|undefined;
     if (req.order) {
+      const reviewThreads=open.map(t=>({...t}));
+      const policy=await buildContext(octokit,owner,repo,pull,headSha,pr.base.sha,files,reviewThreads,req.installationId,pr.title+"\n"+(pr.body??""),closed,stackContext?.dependencies);
       const checkpoint=durable()?{
         results:refreshed ? [] : req.resume?.results ?? [],
         limit: req.resume ? 6 : 0,
@@ -153,28 +158,35 @@ export async function runReview(req: ReviewRequest) {
           trigger:req.trigger,replyTo:req.replyTo,checkId:Number(check.id),order:req.order!,native,files,results,conversation})
       }:undefined;
       const assessment = await assess(octokit, {owner,repo,pull_number:pull},native?{...pr,...nativeTotals(files)}:pr,
-        files, open,req.order,undefined,req.deadlineMs-30000,async (done:number,total:number)=>{
+        files, reviewThreads,req.order,undefined,req.deadlineMs-30000,async (done:number,total:number)=>{
           await octokit.rest.checks.update({owner,repo,check_run_id:Number(check.id),status:"in_progress",started_at:new Date().toISOString(),
             output:{title:`Reviewing · ${done} of ${total} batches complete`,summary:"Waiting for every batch before posting a review."}})
             .catch(()=>log("could not report batch progress"));
-        },checkpoint,stackContext);
+        },checkpoint,stackContext,policy);
       if(!assessment)return {status:"queued" as const};
       provider = assessment.provider;
+      const checked=assessment.result as typeof assessment.result & {history:any[]; verified:number};
+      saveMemory=()=>policy.remember(checked.history);
       const fixed = new Set<string>();
+      const withdrawn = new Set<string>();
       for (const d of assessment.result.decisions) {
-        if (d.resolve) {
+        if ("withdraw" in d && d.withdraw) {
+          withdrawn.add(d.thread.id);
+          resolutions.set(d.thread.id,d.message);
+        } else if (d.resolve) {
           fixed.add(d.thread.id);
           resolutions.set(d.thread.id, d.message + "\n\nVerified at \`" + headSha.slice(0,7) + "\` in \`" + d.location + "\`.");
         }
         else if (d.thread.needsReply) answers.set(d.thread.commentId,d.message);
       }
       result = {
-        summary:assessment.result.summary,
-        findings:assessment.result.comments.map((c:{path:string;line:number;side:string;body:string})=>({
-          severity:"important",side:c.side === "LEFT" ? "LEFT" : "RIGHT",path:c.path,line:c.line,title:findingTitle(c.body.slice(c.body.indexOf("\n")+1)),
+        summary:assessment.result.summary+" Independently checked "+checked.verified+" claims. "+fixed.size+" fixes verified, "+withdrawn.size+" withdrawn, reclassified or deferred.",
+        findings:assessment.result.comments.map((c:{path:string;line:number;side:string;body:string;severity?:Finding["severity"]})=>({
+          severity:c.severity??"important",side:c.side === "LEFT" ? "LEFT" : "RIGHT",path:c.path,line:c.line,title:findingTitle(c.body.slice(c.body.indexOf("\n")+1)),
           body:c.body.slice(c.body.indexOf("\n")+1),
         })),
-        still_open:open.flatMap((t,i)=>fixed.has(t.id)?[]:[i+1])
+        still_open:open.flatMap((t,i)=>fixed.has(t.id)||withdrawn.has(t.id)?[]:[i+1]),
+        withdrawn:open.flatMap((t,i)=>withdrawn.has(t.id)?[i+1]:[])
       };
     } else {
       const [{data:compare},readToken,claudeToken] = await Promise.all([
@@ -193,7 +205,7 @@ export async function runReview(req: ReviewRequest) {
     // (and the bot resolves them, visibly). Nothing drops out silently.
     const stillOpen = new Set(result.still_open);
     const withdrawnSet = new Set(result.withdrawn ?? []);
-    for (const index of withdrawnSet) if (!open[index-1]?.replies.length)
+    for (const index of withdrawnSet) if (!open[index-1]?.replies.length && !(req.order && resolutions.has(open[index-1]?.id??"")))
       throw new Error("Cannot withdraw a finding without a maintainer reply");
     const persisting = open.filter((_, i) => stillOpen.has(i + 1));
     const withdrawn = open.filter((_, i) => withdrawnSet.has(i + 1));
@@ -207,7 +219,7 @@ export async function runReview(req: ReviewRequest) {
     const inBody = findings.filter((f) => !inline.includes(f));
 
     const { data: latest } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
-    if (latest.head.sha !== headSha || latest.base.sha !== pr.base.sha || latest.base.ref !== pr.base.ref || latest.state !== "open" || latest.draft) {
+    if ((req.order && (latest.title!==pr.title||latest.body!==pr.body)) || latest.head.sha !== headSha || latest.base.sha !== pr.base.sha || latest.base.ref !== pr.base.ref || latest.state !== "open" || latest.draft) {
       await complete("neutral", "Superseded by a newer push", result.summary);
       return { status: "superseded" as const };
     }
@@ -240,7 +252,7 @@ export async function runReview(req: ReviewRequest) {
     if (event === "APPROVE" && bodyBlock)
       throw new Error("A prior blocking review has findings outside inline threads. A maintainer must verify the fixes and dismiss review " + bodyBlock.id + " before approval.");
     const binary=files.filter(f=>f.binary).length;
-    const bodyFor = (outside: Finding[]) => (findings.length || persistingImportant.length
+    const bodyFor = (outside: Finding[]) => (req.order || findings.length || persistingImportant.length
       ? reviewBody(result, findings, outside, stats, persistingImportant)
       : cleanBody(stats)).replace("Review by Claude Code.",`Review by ${provider}.`) + (binary ? `\n\n${binary} binary changes reviewed by path, mode, size and Git object identity. Binary contents were not interpreted.` : "");
     const markedBody = (outside: Finding[]) => bodyFor(outside) +
@@ -283,8 +295,9 @@ export async function runReview(req: ReviewRequest) {
         !!live && JSON.stringify({...live, needsReply:false})===JSON.stringify({...thread, needsReply:false});
     };
     await resolveFixed(octokit, owner, repo, pull, unchanged, fixed, t => resolutions.get(t.id) ?? `Looks fixed at \`${headSha.slice(0, 7)}\`, so ApprovaBot resolved this. Reopen it if not.`, log);
-    await resolveFixed(octokit, owner, repo, pull, unchanged, withdrawn, () => `ApprovaBot rechecked this at \`${headSha.slice(0, 7)}\` and accepts the reply above, so it withdrew this comment. Reopen it if that was wrong.`, log);
+    await resolveFixed(octokit, owner, repo, pull, unchanged, withdrawn, t => resolutions.get(t.id) ?? `ApprovaBot rechecked this at \`${headSha.slice(0, 7)}\` and accepts the reply above, so it withdrew this comment. Reopen it if that was wrong.`, log);
 
+    await saveMemory?.();
     const title = event === "APPROVE"
       ? findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
       : `Changes requested: ${blocking} important issue${blocking === 1 ? "" : "s"}`;
@@ -309,7 +322,7 @@ const THREADS = `query($owner:String!,$repo:String!,$pr:Int!,$after:String){repo
   reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{originalCommit{oid} databaseId author{login __typename} authorAssociation body}}}}}}}`;
 
 export interface OpenThread {
-  needsReply?: boolean; commit?:string; id: string; commentId: number; path: string; line: number | string; title: string; important: boolean;
+  followUp?:boolean; needsReply?: boolean; commit?:string; id: string; commentId: number; path: string; line: number | string; title: string; important: boolean;
   /** The bot's comment as posted. */
   comment: string;
   /** Replies from people who can write to the repository; others are ignored, so outsiders can't argue a finding away. */
@@ -337,7 +350,7 @@ export function pendingReply(comments: Array<{author:{login:string; __typename?:
 }
 
 /** The bot's own unresolved review threads. */
-async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr: number, slug: string): Promise<OpenThread[]> {
+async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr: number, slug: string, closed?:{path:string;title:string}[]): Promise<OpenThread[]> {
   type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { pageInfo?:{hasNextPage:boolean};nodes: Array<{ originalCommit?:{oid:string};databaseId: number; author: { login: string; __typename?: string } | null; authorAssociation?: string; body: string }> } };
   type Page = { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: Thread[] } } } };
   const open: OpenThread[] = [];
@@ -349,6 +362,7 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
       const first = t.comments.nodes[0];
       const parsedTitle = first && first.author?.login === slug ? titleOf(first.body) : null;
       const title = parsedTitle === "Change requested" ? findingTitle(first!.body.split("\n").slice(1).join("\n")) : parsedTitle;
+      if(t.isResolved && title)closed?.push({path:t.path,title});
       if (!t.isResolved && title) {
         if(t.comments.pageInfo?.hasNextPage) throw new Error("Thread too long");
         const replies = t.comments.nodes
@@ -366,6 +380,7 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
 
 /** Resolve the bot's own threads that the new review found fixed or withdrew, saying so in the thread. */
 async function resolveFixed(octokit: Octokit, owner: string, repo: string, pull: number, unchanged: (t:OpenThread)=>Promise<boolean>, fixed: OpenThread[], message: (t: OpenThread) => string, log: NonNullable<ReviewRequest["log"]>) {
+  let missed=0;
   for (const t of fixed) {
     try {
       if (!(await unchanged(t))) continue;
@@ -374,8 +389,10 @@ async function resolveFixed(octokit: Octokit, owner: string, repo: string, pull:
       await octokit.graphql(`mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}`, { id: t.id });
     } catch (err) {
       log("could not resolve thread", { thread: t.id, status: (err as { status?: number }).status });
+      missed++;
     }
   }
+  if(missed)throw Error("Could not deliver "+missed+" thread updates.");
 }
 
 /**

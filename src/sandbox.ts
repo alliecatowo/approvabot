@@ -13,7 +13,7 @@ export interface Finding {
   path: string;
   side?: "LEFT" | "RIGHT";
   line: number;
-  severity: "important" | "pre-existing" | "nit";
+  severity: "important" | "pre-existing" | "nit" | "info" | "recommendation";
   title: string;
   body: string;
 }

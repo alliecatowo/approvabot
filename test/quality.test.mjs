@@ -1,0 +1,145 @@
+import { it, expect, vi } from "vitest";
+import { adjudicate, followUp } from "../portable/quality.mjs";
+import { assess } from "../portable/review.mjs";
+const thread = {
+  id: "t",
+  path: "x.rs",
+  important: true,
+  needsReply: true,
+  title: "Finding",
+};
+const comment = { path: "x.rs", body: "marker\nConcern.", line: 1 };
+const sources = [{ path: "x.rs", text: "return value;" }];
+const row = {
+  id: 0,
+  path: "x.rs",
+  impact: "material",
+  quote: "return value;",
+  reason: "Checked the implementation.",
+  action: "block",
+};
+const decide = (item, opts) =>
+  adjudicate([item], [{ ...row, ...opts }], sources);
+it("checks every id once and never accepts a made-up fix", () => {
+  expect(() => adjudicate([{ thread }], [], sources)).toThrow();
+  expect(() =>
+    adjudicate([{ thread }, { thread }], [row, row], sources),
+  ).toThrow();
+  expect(() => decide({ thread }, { action: "fixed" })).toThrow();
+  expect(
+    decide({ thread, fix: { resolve: true } }, { action: "fixed" }).decisions[0]
+      .resolve,
+  ).toBe(true);
+});
+it("permits evidence-based withdrawal but leaves unsupported challenges open", () => {
+  expect(decide({ thread }, { action: "reject" }).decisions[0].withdraw).toBe(
+    true,
+  );
+  expect(
+    decide({ thread }, { action: "reject", quote: "something missing" })
+      .decisions[0].withdraw,
+  ).toBeFalsy();
+});
+it("distinguishes severity and avoids rerolling minor observations", () => {
+  expect(decide({ comment }, {}).comments[0].severity).toBe("important");
+  expect(
+    decide({ comment }, { action: "info", impact: "minor" }).comments[0]
+      .severity,
+  ).toBe("info");
+  expect(
+    decide(
+      { comment, unchanged: true },
+      { action: "recommend", impact: "minor" },
+    ).comments,
+  ).toEqual([]);
+});
+it("defers only explicit, authorized, minor follow-ups", () => {
+  for (const reply of [
+    "I'll follow up in #22",
+    "we will handle this later",
+    "@approvabot defer to #42",
+    "tracked in #15",
+  ])
+    expect(followUp(reply)).toBe(true);
+  for (const reply of [
+    "can we defer?",
+    "I won't defer",
+    "we will not defer",
+    "if so I'll follow up",
+    "> defer",
+    "defer?",
+  ])
+    expect(followUp(reply)).toBe(false);
+  const item = { thread: { ...thread, followUp: true } };
+  expect(
+    decide(item, { action: "defer", impact: "minor" }).decisions[0].message,
+  ).toContain("Deferred");
+  expect(decide(item, { action: "defer" }).decisions[0].withdraw).toBeFalsy();
+  expect(
+    decide({ thread }, { action: "defer", impact: "minor" }).decisions[0]
+      .withdraw,
+  ).toBeFalsy();
+});
+it("sends findings and old threads through independent verification", async () => {
+  const invoke = vi.fn(async (_, p) =>
+    JSON.stringify(
+      p.startsWith("You are an independent")
+        ? {
+            reviews: [
+              { ...row, action: "reject" },
+              { ...row, id: 1, action: "recommend", impact: "minor" },
+            ],
+          }
+        : {
+            complete: true,
+            reviewedFiles: 1,
+            summary: "ok",
+            findings: [comment],
+            decisions: [{ id: "t", fixed: false, reason: "keep" }],
+          },
+    ),
+  );
+  const file = {
+    filename: "x.rs",
+    patch: "@@ -0,0 +1 @@\n+return value;",
+    additions: 1,
+    deletions: 0,
+  };
+  const policy = {
+    same: new Set(),
+    hints: () => ({}),
+    context: async () => [],
+  };
+  const { result } = await assess(
+    {},
+    {},
+    { head: { sha: "h" }, changed_files: 1 },
+    [file],
+    [thread],
+    "codex:api",
+    invoke,
+    undefined,
+    undefined,
+    undefined,
+    null,
+    policy,
+  );
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(result.comments[0].severity).toBe("recommendation");
+  expect(result.decisions[0].withdraw).toBe(true);
+});
+it("selects only a configured, immutable upstream", async () => {
+  const { repositoryContext } = await import("../src/context.ts");
+  const upstream = { repository: "example/api", sha: "1".repeat(40) };
+  const json = JSON.stringify({
+    "org/repo": { upstream, docs: ["spec.md", "../foo.md"] },
+  });
+  expect(repositoryContext("org", "repo", json)).toEqual({
+    upstream,
+    docs: ["spec.md"],
+  });
+  expect(repositoryContext("org", "other", json).upstream).toBeUndefined();
+  expect(() =>
+    repositoryContext("org", "repo", json.replace(upstream.sha, "main")),
+  ).toThrow();
+});
