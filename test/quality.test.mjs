@@ -256,3 +256,18 @@ it("requires evidence to escalate an earlier recommendation", () => {
   expect(decide(item, {}).decisions[0].promote).toBe(true);
   expect(decide(item, { quote: "absent" }).decisions[0].promote).toBe(false);
 });
+
+it("retrieves current call sites from other batches, ignoring deleted lines", async () => {
+  const { relatedCode } = await import("../src/context.ts");
+  const files = [
+    { filename: "a.rs", patch: "+fn install(){}" },
+    { filename: "old.rs", patch: "-io::install();" },
+    {
+      filename: "b.rs",
+      patch: "-io::install();\n+let handle = io::install(session);",
+    },
+  ];
+  const hits = relatedCode(files, "a.rs", "No caller of `io::install`.");
+  expect(hits.map((h) => h.path)).toEqual(["b.rs"]);
+  expect(hits[0].text).toContain("+let handle");
+});

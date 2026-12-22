@@ -51,6 +51,44 @@ export function repositoryContext(
   return { upstream, docs };
 }
 
+// Search all changed files, including tests and batches that are not in
+// this verifier's prompt. A missing match never proves absence.
+export function relatedCode(files: FileChange[], path: string, claim: string) {
+  const terms = [
+    ...new Set(
+      Array.from(claim.matchAll(/`([^`\n]{4,120})`/g))
+        .flatMap(
+          (m) => m[1].match(/[a-zA-Z_]\w*(?:(?:::|\.)[a-zA-Z_]\w*)*/g) ?? [],
+        )
+        .filter((t) => t.length >= 5),
+    ),
+  ]
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 6);
+  const hits = [];
+  for (const term of terms) {
+    for (const file of files) {
+      if (file.filename === path || !file.patch) continue;
+      const patch = file.patch;
+      let at = patch.indexOf(term);
+      while (at >= 0) {
+        const start = patch.lastIndexOf("\n", at) + 1;
+        if (patch[start] === "+" || patch[start] === " ") {
+          hits.push({
+            path: file.filename,
+            term,
+            text: patch.slice(Math.max(start - 160, at - 280), at + 300),
+          });
+          break;
+        }
+        at = patch.indexOf(term, at + term.length);
+      }
+      if (hits.length === 3) return hits;
+    }
+  }
+  return hits;
+}
+
 export async function buildContext(
   client: Octokit,
   owner: string,
@@ -171,6 +209,7 @@ export async function buildContext(
       const paths = new Set(group.map((f) => f.filename));
       return {
         project,
+        sameRevision: memory?.head === head && memory?.base === base,
         resolved: closed.filter((c) => paths.has(c.path)).slice(-60),
         previouslyReviewed: [...paths].filter((p) => same.has(p)),
         prior: history.filter((h) => paths.has(h.path)).slice(-24),
@@ -181,7 +220,10 @@ export async function buildContext(
       };
     },
     async context(
-      items: Array<{ thread?: OpenThread; comment?: Lookup }>,
+      items: Array<{
+        thread?: OpenThread;
+        comment?: Lookup & { body?: string };
+      }>,
       requests: Lookup[],
     ) {
       const lookups: Lookup[] = [
@@ -219,7 +261,17 @@ export async function buildContext(
         );
         out.push(...rows.filter((r) => r.text));
       }
-      return out;
+      return [
+        ...out,
+        ...items.flatMap(({ thread, comment }, id) => {
+          const path = thread?.path ?? comment?.path ?? "";
+          const claim = thread?.comment ?? comment?.body ?? "";
+          return relatedCode(files, path, claim).map((hit) => ({
+            ...hit,
+            relatedTo: id,
+          }));
+        }),
+      ];
     },
     async remember(entries: Conclusion[]) {
       if (!durable()) return;
