@@ -11,6 +11,7 @@ const clean = (value) => {
     throw new Error("Invalid review text");
   return value
     .trim()
+    .replace(/^([ \t]*)(`{3,}|~{3,})suggestion[^\n]*/gim, "$1$2text")
     .replaceAll("@", "@\u200b")
     .replaceAll("<", "&lt;")
     .replace(/!\[/g, "[");
@@ -84,7 +85,7 @@ export function plan(
       typeof cite.path === "string" &&
       Number.isSafeInteger(cite.line) &&
       typeof cite.text === "string" &&
-      cite.text.trim().length >= 8 &&
+      /[a-zA-Z0-9_]/.test(cite.text) &&
       cite.path !== t.path
     ) {
       const addedAt = (set) =>

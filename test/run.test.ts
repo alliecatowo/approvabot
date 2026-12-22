@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { runReview } from "../src/review.js";
+import { pendingReply, runReview } from "../src/review.js";
 import { reviewInSandbox, type Finding } from "../src/sandbox.js";
 
 vi.mock("../src/anthropic.js", () => ({ claudeAccessToken: async () => "claude-token" }));
@@ -233,4 +233,12 @@ it("cancels an opted-in owner's personal merge before review",async()=>{
   await run();
   expect(mutations().map(m=>m.name)).toEqual(["disablePullRequestAutoMerge"]);
  } finally {vi.unstubAllEnvs();}
+});
+it("only an App response clears a pending maintainer reply",()=>{
+ const bot={author:{login:"approvabot",__typename:"Bot"}};
+ const maintainer={author:{login:"owner",__typename:"User"},authorAssociation:"OWNER"};
+ const outside={author:{login:"other",__typename:"User"},authorAssociation:"NONE"};
+ const comments=[bot,maintainer,outside,{author:{login:"otherbot",__typename:"Bot"}}];
+ expect(pendingReply(comments,"approvabot")).toBe(true);
+ expect(pendingReply([...comments,bot,outside],"approvabot")).toBe(false);
 });

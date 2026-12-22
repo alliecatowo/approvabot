@@ -265,6 +265,16 @@ export function describeThread(t: OpenThread): string {
   return lines.join("\n");
 }
 
+/** Only a response from this App can answer a maintainer. */
+export function pendingReply(comments: Array<{author:{login:string; __typename?:string}|null; authorAssociation?:string}>, slug:string) {
+  for (const c of comments.slice(1).reverse()) {
+    if (!c.author) continue;
+    if (c.author.login === slug && c.author.__typename === "Bot") return false;
+    if (c.author.__typename !== "Bot" && MAINTAINERS.has(c.authorAssociation ?? "")) return true;
+  }
+  return false;
+}
+
 /** The bot's own unresolved review threads. */
 async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr: number, slug: string): Promise<OpenThread[]> {
   type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { pageInfo?:{hasNextPage:boolean};nodes: Array<{ originalCommit?:{oid:string};databaseId: number; author: { login: string; __typename?: string } | null; authorAssociation?: string; body: string }> } };
@@ -284,8 +294,7 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
           .slice(1)
           .filter((c) => c.author && c.author.__typename !== "Bot" && c.author.login !== slug && MAINTAINERS.has(c.authorAssociation ?? ""))
           .map((c) => ({ author: c.author!.login, body: c.body }));
-        const last = t.comments.nodes.at(-1);
-        const needsReply = !!last?.author && last.author.__typename !== "Bot" && last.author.login !== slug && MAINTAINERS.has(last.authorAssociation ?? "");
+        const needsReply = pendingReply(t.comments.nodes, slug);
         open.push({ needsReply, commit:first.originalCommit?.oid,id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body), comment: first.body, replies });
       }
     }

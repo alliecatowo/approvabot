@@ -188,3 +188,30 @@ it("keeps exclusions and all 57 findings from a report larger than 15k", async (
   expect(report.summary).toContain("unread");
   expect(report.summary).not.toContain("truncated");
 });
+it("allows an exact short control-flow fix but not punctuation alone", () => {
+  const thread = { id: "T", commit: "old", path: "other", needsReply: true };
+  for (const text of ["break;", "}"]) {
+    const patch = { ...file, patch: "@@ -0,0 +1 @@\n+" + text };
+    const output = JSON.stringify({
+      ...result,
+      decisions: [
+        {
+          id: "T",
+          fixed: true,
+          evidence: 0,
+          reason: "fixed",
+          fix: { path: "a", line: 1, text },
+        },
+      ],
+    });
+    const decision = plan(
+      output,
+      [patch],
+      [thread],
+      "new",
+      [],
+      new Map([["old", [patch]]]),
+    ).decisions[0];
+    expect(decision.resolve).toBe(text === "break;");
+  }
+});
