@@ -224,9 +224,14 @@ export function parseResult(stdout: string, exitCode: number | null, stderr = ""
   }
   const out = json.structured_output;
   // The verdict rests on these fields, so anything unexpected in them fails the run.
-  const findings = (Array.isArray(out.findings) ? out.findings : []) as Finding[];
-  const unknown = findings.find((f) => !SEVERITIES.includes(f?.severity));
-  if (unknown) throw new Error(`Claude Code returned an unknown severity: ${String(JSON.stringify(unknown.severity)).slice(0, 100)}`);
+  if (exitCode !== 0 || !Array.isArray(out.findings) || typeof out.summary !== "string") throw new Error("Incomplete Claude review");
+  const findings: Finding[] = out.findings;
+  for (const f of findings) {
+    if (!SEVERITIES.includes(f?.severity)) throw new Error("Claude Code returned an unknown severity");
+    if (!Number.isSafeInteger(f.line) || f.line < 1 || [f.path,f.title,f.body].some(s => typeof s !== "string" || !s.trim())) {
+      throw new Error("Invalid Claude finding");
+    }
+  }
   return { summary: String(out.summary ?? ""), findings, ...earlierAnswers(out.earlier, openCount) };
 }
 

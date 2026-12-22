@@ -15,7 +15,7 @@ type Log = (msg: string, extra?: Record<string, unknown>) => void;
 
 export interface BranchRule {
   type: string;
-  parameters?: { required_status_checks?: unknown[] } | null;
+  parameters?: { required_status_checks?: unknown[]; required_approving_review_count?: number; dismiss_stale_reviews_on_push?: boolean } | null;
 }
 export interface ClassicProtection {
   required_status_checks?: { contexts?: unknown[] | null; checks?: unknown[] | null } | null;
@@ -55,6 +55,15 @@ export async function enableAutoMerge(octokit: Octokit, t: MergeTarget, log: Log
     ]);
     if (!requiresChecks(rules as BranchRule[], branch.protection as ClassicProtection | undefined)) {
       log("auto-merge skipped", { reason: `${t.baseRef} requires no status checks` });
+      return false;
+    }
+    // expectedHeadOid guards only the enable operation. GitHub must invalidate
+    // approval on every subsequent code push while the merge remains queued.
+    const freshApproval = (rules as BranchRule[]).some(rule =>
+      rule.type === "pull_request" && rule.parameters?.dismiss_stale_reviews_on_push === true &&
+      (rule.parameters.required_approving_review_count ?? 0) > 0);
+    if (!freshApproval) {
+      log("auto-merge skipped", {reason:"No ruleset requiring fresh approvals after pushes"});
       return false;
     }
     await octokit.graphql(

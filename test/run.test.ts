@@ -16,7 +16,8 @@ function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = 
     state: "open", changed_files:1,node_id: "PR_1", auto_merge: merge.autoMerge ?? null,
     head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", ref: "main", repo: { full_name: "o/r" } },
   };
-  const rules = merge.rules ?? [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
+  const freshApproval = { type:"pull_request", parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true}};
+  const rules = merge.rules ?? [freshApproval,{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
   const rest = {
     pulls: {
       get: vi.fn(async () => ({ data: pr })),
@@ -63,7 +64,7 @@ describe("runReview", () => {
     expect(await run()).toEqual({ status: "reviewed", findings: 0 });
     expect(rest.pulls.createReview).toHaveBeenCalledOnce();
     expect(rest.checks.update).toHaveBeenLastCalledWith(expect.objectContaining({
-      conclusion: "neutral",
+      conclusion: "failure",
       output: { title: "Approved, but cleanup failed", summary: expect.not.stringContaining("No review was submitted") },
     }));
   });
@@ -127,10 +128,10 @@ describe("auto-merge", () => {
     expect(mutations()).toEqual([]);
   });
 
-  it("accepts required checks from classic branch protection", async () => {
+  it("refuses to rely on status checks without native approval invalidation", async () => {
     const { mutations, run } = fake([], "approvabot", { rules: [], classic: { required_status_checks: { contexts: ["ci"], checks: [] } } });
     await run();
-    expect(mutations().map((m) => m.name)).toEqual(["enablePullRequestAutoMerge"]);
+    expect(mutations()).toEqual([]);
   });
 
   it("leaves it off where the branch requires no checks, or the repo has auto-merge off", async () => {
@@ -146,6 +147,7 @@ describe("auto-merge", () => {
     found([important]);
     const own = fake([], "approvabot", { autoMerge: { enabled_by: { login: "approvabot[bot]" } } });
     await own.run();
+    expect(own.rest.checks.update).toHaveBeenCalledWith(expect.objectContaining({conclusion:"failure"}));
     expect(own.mutations()).toEqual([{ name: "disablePullRequestAutoMerge", vars: { id: "PR_1" } }]);
     const someoneElses = fake([], "approvabot", { autoMerge: { enabled_by: { login: "alliecatowo" } } });
     await someoneElses.run();

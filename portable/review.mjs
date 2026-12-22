@@ -27,13 +27,13 @@ export function plan(output, files, threads, head, candidates = []) {
   const summary = clean(data.summary);
   if (!Array.isArray(data.findings) || !Array.isArray(data.decisions))
     throw new Error("Invalid review");
-  const seen = new Set(threads.map((t) => t.path + ":" + t.line));
+  const seen = new Set();
   const comments = [];
   for (const f of data.findings) {
     const file = files.find((x) => x.filename === f.path);
     if (!file || !parsePatch(file.patch).right.has(f.line))
       throw new Error("Unanchored finding");
-    const key = f.path + ":" + f.line;
+    const key = digest([f.path, f.line, clean(f.body)]);
     if (seen.has(key)) continue;
     seen.add(key);
     comments.push({

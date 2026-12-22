@@ -20,6 +20,11 @@ describe("parseResult", () => {
     const bad = [undefined, "1", [], [fixed(1)], [fixed(1), fixed(1)], [fixed(1), fixed(3)], [fixed(1), fixed("2")], [fixed(1), { n: 2, status: "maybe" }], [fixed(1), null], [fixed(1), fixed(2), open(2)]];
     for (const earlier of bad) expect(() => parse(earlier)).toThrow(/did not answer each/);
   });
+  it("rejects absent, malformed and incomplete findings",()=>{
+    for (const findings of [null, undefined, {}, [null], [f({line:0})], [f({body:""})]]) {
+      expect(()=>parseResult(JSON.stringify({structured_output:{summary:"ok",findings,earlier:[]}}),0)).toThrow();
+    }
+  });
   it("rejects unknown severities", () => {
     for (const severity of ["critical", "Important", undefined]) {
       expect(() => parse([fixed(1), fixed(2)], [{ ...f(), severity }])).toThrow(/unknown severity/);

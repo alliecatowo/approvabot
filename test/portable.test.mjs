@@ -1,6 +1,6 @@
 import { it, expect, vi } from "vitest";
 import { ordered, generate } from "../portable/providers.mjs";
-import { review } from "../portable/review.mjs";
+import { plan,review } from "../portable/review.mjs";
 
 const target = { owner: "a", repo: "b", pull_number: 1 };
 const file = {
@@ -297,3 +297,9 @@ it("rejects a superseded source check before inference", async () => {
     ).rejects.toThrow("Superseded");
   expect(invoke).not.toHaveBeenCalled();
 });
+
+it("keeps distinct defects on one line even with an existing thread",()=>{
+ const a={path:"f",line:1,body:"one"}
+ const input=JSON.stringify({summary:"issues",findings:[a,a,{...a,body:"two"}],decisions:[{id:"T",fixed:false,reason:"still open"}]})
+ expect(plan(input,[file],[{id:"T",path:"f",line:1}],"abc").comments).toHaveLength(2)
+})

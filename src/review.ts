@@ -38,11 +38,13 @@ export async function runReview(req: ReviewRequest) {
   if (pr.state !== "open" || pr.draft || !pr.head.repo || pr.head.repo?.full_name !== pr.base.repo.full_name) return { status: "skipped" as const };
   const headSha = pr.head.sha;
 
+  const scope = [owner, repo, pull, headSha, pr.base.sha].join(":");
   const { data: check } = await octokit.rest.checks.create({
-    owner, repo, name: CHECK_NAME, head_sha: headSha, status: "in_progress",
+    owner, repo, name: CHECK_NAME, external_id: scope, head_sha: headSha, status: "in_progress",
     output: { title: "Reviewing…", summary: `ApprovaBot is reviewing this pull request (triggered by ${req.trigger}).` },
   });
-  const complete = (conclusion: "success" | "neutral", title: string, summary: string) =>
+  const blocked = req.autoMerge || req.order ? "failure" : "neutral";
+  const complete = (conclusion: "success" | "neutral" | "failure", title: string, summary: string) =>
     octokit.rest.checks.update({ owner, repo, check_run_id: Number(check.id), status: "completed", conclusion, output: { title, summary } });
 
   // Set once the review is on the PR, so a later failure isn't reported as "nothing submitted".
@@ -51,9 +53,8 @@ export async function runReview(req: ReviewRequest) {
   // `@approvabot review` comment often arrive together). Only the oldest run goes on.
   const yieldTo = async () => {
     const runs = await octokit
-      .paginate(octokit.rest.checks.listForRef, { owner, repo, ref: headSha, check_name: CHECK_NAME, filter: "all", per_page: 100 })
-      .catch(() => []);
-    const leader = leaderOf(runs, slug, Date.now(), STALE_RUN_MS);
+      .paginate(octokit.rest.checks.listForRef, { owner, repo, ref: headSha, check_name: CHECK_NAME, filter: "all", per_page: 100 });
+    const leader = leaderOf(runs.filter(r=>r.external_id===scope), slug, Date.now(), STALE_RUN_MS);
     return leader !== null && leader !== Number(check.id) ? leader : null;
   };
   const duplicate = async (leader: number) => {
@@ -61,10 +62,9 @@ export async function runReview(req: ReviewRequest) {
     await complete("neutral", "Already being reviewed", `Another ApprovaBot run is reviewing \`${headSha.slice(0, 7)}\` (check run ${leader}); its review is the one that counts.`).catch(() => {});
     return { status: "duplicate" as const };
   };
-  const first = await yieldTo();
-  if (first !== null) return duplicate(first);
-
   try {
+    const first = await yieldTo();
+    if (first !== null) return duplicate(first);
     const files = await octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: pull, per_page: 100 });
     const open = await openBotThreads(octokit, owner, repo, pull, slug);
     if (req.replyTo && !open.some(t=>t.commentId===req.replyTo)) {
@@ -168,7 +168,7 @@ export async function runReview(req: ReviewRequest) {
     const title = event === "APPROVE"
       ? findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
       : `Changes requested: ${blocking} important issue${blocking === 1 ? "" : "s"}`;
-    await complete(event === "APPROVE" ? "success" : "neutral", title, result.summary || title);
+    await complete(event === "APPROVE" ? "success" : blocked, title, result.summary || title);
     log("reviewed", { event, autoMerge: armed, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, withdrawn: withdrawn.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
     return { status: "reviewed" as const, findings: findings.length };
   } catch (err) {
@@ -176,10 +176,10 @@ export async function runReview(req: ReviewRequest) {
     log("review error", { error: reason, submitted: submitted?.event });
     if (submitted) {
       const what = submitted.event === "APPROVE" ? "Approved" : "Changes requested";
-      await complete("neutral", `${what}, but cleanup failed`, `${reason}\n\nThe review was submitted, but a step after it failed. Comment \`@approvabot review\` to run it again.`).catch(() => {});
+      await complete(blocked, `${what}, but cleanup failed`, `${reason}\n\nThe review was submitted, but a step after it failed. Comment \`@approvabot review\` to run it again.`).catch(() => {});
       return { status: "reviewed" as const, findings: submitted.findings };
     }
-    await complete("neutral", "Review did not complete", `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
+    await complete(blocked, "Review did not complete", `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
     return { status: "errored" as const, reason };
   }
 }
@@ -258,12 +258,12 @@ export function verdict(findings: Finding[], persisting: Array<{ important: bool
 async function dismissStaleApprovals(octokit: Octokit, owner: string, repo: string, pull: number, slug: string, log: NonNullable<ReviewRequest["log"]>) {
   // Compare with the PR's head now, not this run's commit: an older run must never dismiss
   // an approval of a newer push.
-  const { data: current } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
-  const headSha = current.head.sha;
   const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo, pull_number: pull, per_page: 100 });
   for (const r of reviews) {
     // REST names the bot "<slug>[bot]"; GraphQL uses the bare slug.
-    if (r.user?.login !== `${slug}[bot]` || r.state !== "APPROVED" || r.commit_id === headSha) continue;
+    if (r.user?.login !== `${slug}[bot]` || r.state !== "APPROVED") continue;
+    const { data: current } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
+    if (r.commit_id === current.head.sha) continue;
     await octokit.rest.pulls
       .dismissReview({ owner, repo, pull_number: pull, review_id: Number(r.id), message: "New commits were pushed; ApprovaBot is reviewing them again.", event: "DISMISS" })
       .catch((err: unknown) => log("could not dismiss stale approval", { review: r.id, status: (err as { status?: number }).status }));
