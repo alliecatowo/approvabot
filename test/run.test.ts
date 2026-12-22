@@ -220,7 +220,7 @@ it("requires this installation's check before queueing a merge",async()=>{
 it("leaves duplicate deliveries on a separate queue check",async()=>{
  const {rest,paginate,run}=fake();
  rest.checks.create.mockResolvedValue({data:{id:2}});
- paginate.mockResolvedValueOnce([{id:1,status:"in_progress",external_id:"o:r:1:head000:base000:main",app:{slug:"approvabot"}}]);
+ paginate.mockResolvedValueOnce([{id:1,status:"in_progress",external_id:"o:r:1:head000:base000:main:review",app:{slug:"approvabot"}}]);
  expect(await run()).toMatchObject({status:"duplicate"});
  expect(rest.checks.create).toHaveBeenCalledWith(expect.objectContaining({name:"ApprovaBot queue"}));
  expect(rest.checks.update).not.toHaveBeenCalledWith(expect.objectContaining({name:"ApprovaBot"}));

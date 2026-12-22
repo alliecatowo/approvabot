@@ -92,6 +92,23 @@ export async function POST(request: Request): Promise<Response> {
             per_page: 100,
           });
           const children = childrenOf(payload.pull_request, layers);
+          if (payload.pull_request.stack) {
+            const stack = await readStack(
+              client,
+              owner,
+              repo,
+              payload.pull_request.number,
+            );
+            if (stack)
+              for (const layer of stack.layers.slice(stack.index + 1)) {
+                if (
+                  layer.state === "OPEN" &&
+                  !layer.isDraft &&
+                  !children.includes(layer.number)
+                )
+                  children.push(layer.number);
+              }
+          }
           await Promise.allSettled(
             children.map((pull) =>
               runReview({

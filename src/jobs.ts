@@ -21,7 +21,7 @@ export interface Snapshot {
   order: string;
   conversation: string;
   replyTo?: number;
-  trigger:string;
+  trigger: string;
   files: FileChange[];
   native: boolean;
   results: unknown[];
@@ -51,7 +51,10 @@ export async function enqueue(state: Snapshot) {
     await send(
       topic,
       { id },
-      { idempotencyKey: state.checkId + "-" + state.results.length },
+      {
+        idempotencyKey:
+          state.checkId + "-" + state.results.length + "-" + state.conversation,
+      },
     );
   } catch (err) {
     await remove(id);

@@ -129,3 +129,14 @@ it("reads native positions and per-repo overrides", async () => {
     vi.unstubAllEnvs();
   }
 });
+it("treats a merged prefix as landed but never skips a closed middle layer", () => {
+  const stack = chain(2);
+  stack.layers[0]!.state = "MERGED";
+  stack.layers[1]!.state = "CLOSED";
+  stack.layers[2]!.baseRefName = stack.trunk;
+  expect(eligibleLayer(stack, "through")).toBe(false);
+  stack.layers[1]!.state = "MERGED";
+  expect(eligibleLayer(stack, "bottom")).toBe(true);
+  stack.layers[2]!.baseRefName = "b";
+  expect(eligibleLayer(stack, "through")).toBe(false);
+});

@@ -46,7 +46,7 @@ export async function runReview(req: ReviewRequest) {
   const log = req.log ?? (() => {});
   const octokit = await req.app.getInstallationOctokit(req.installationId);
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
-  const scope = [owner, repo, pull, pr.head.sha, pr.base.sha, pr.base.ref].join(":");
+  const scope = [owner, repo, pull, pr.head.sha, pr.base.sha, pr.base.ref,req.advisoryOrder?"advisory":"review"].join(":");
   if(req.resume && (req.resume.scope!==scope || pr.state!=="open" || pr.draft)){
     await octokit.rest.checks.update({owner,repo,check_run_id:req.resume.checkId,status:"completed",conclusion:"neutral",output:{title:"Superseded review",summary:"The pull request changed while reviewing."}});
     return {status:"superseded" as const};
@@ -56,7 +56,7 @@ export async function runReview(req: ReviewRequest) {
   // Only the named account opted in. Never touch other maintainers' requests.
   const personal = req.autoMerge && owner === process.env.APPROVABOT_APP_ONLY_OWNER &&
     pr.auto_merge?.enabled_by?.login === owner;
-  if (req.trigger === "personal auto-merge" && !personal) return {status:"skipped" as const};
+  if (!req.resume && req.trigger === "personal auto-merge" && !personal) return {status:"skipped" as const};
   if (personal) {
     await octokit.graphql(`mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`, {id:pr.node_id});
     log("disabled owner auto-merge");
@@ -121,7 +121,8 @@ export async function runReview(req: ReviewRequest) {
       dependencies:stack.layers.slice(0,stack.index).map(l=>({pull:l.number,title:l.title,head:l.headRefOid}))
     }:undefined;
     const conversation=createHash("sha256").update(JSON.stringify([open,stackKey(stack),config,stackContext])).digest("hex");
-    if (req.resume && conversation!==req.resume.conversation) throw new Error("Conversation changed during review");
+    const refreshed=req.resume && conversation!==req.resume.conversation;
+    if(refreshed) log("Restarting the review with current stack and discussion");
     let native=req.resume?.native ?? false;
     let files: FileChange[];
     if(req.resume) files=req.resume.files;
@@ -129,7 +130,7 @@ export async function runReview(req: ReviewRequest) {
       try {
         if(pr.changed_files>3000)throw new Error("Git manifest required");
         const listed=await octokit.paginate(octokit.rest.pulls.listFiles,{owner,repo,pull_number:pull,per_page:100});
-        if(process.env.VERCEL && req.order && listed.some(f=>!f.patch && f.status!=="renamed")) throw new Error("Git manifest required");
+        if(process.env.VERCEL && req.order && listed.some(f=>!f.patch)) throw new Error("Git manifest required");
         files=await prepareFiles(octokit,{owner,repo},pr,listed);
       } catch(error) {
         if (!process.env.VERCEL || !req.order) throw error;
@@ -146,7 +147,7 @@ export async function runReview(req: ReviewRequest) {
     const answers = new Map<number,string>();
     if (req.order) {
       const checkpoint=durable()?{
-        results:req.resume?.results ?? [],
+        results:refreshed ? [] : req.resume?.results ?? [],
         limit: req.resume ? 6 : 0,
         save:(results:unknown[])=>enqueue({owner,repo,pull,installationId:req.installationId,scope,
           trigger:req.trigger,replyTo:req.replyTo,checkId:Number(check.id),order:req.order!,native,files,results,conversation})
@@ -214,10 +215,18 @@ export async function runReview(req: ReviewRequest) {
     const later = await yieldTo();
     if (later !== null) return duplicate(later);
 
-    if (req.order && JSON.stringify(open) !== JSON.stringify(await openBotThreads(octokit,owner,repo,pull,slug))) throw new Error("Conversation changed during review");
     const base = { owner, repo, pull_number: pull, commit_id: headSha, event };
     const liveStack=await readStack(octokit,owner,repo,pull);
-    if(stackKey(liveStack)!==stackKey(stack)) throw new Error("Stack changed during review");
+    if(stackKey(liveStack)!==stackKey(stack) ||
+      (req.order && JSON.stringify(open) !== JSON.stringify(await openBotThreads(octokit,owner,repo,pull,slug)))) {
+      if(req.order && durable()){
+        await enqueue({owner,repo,pull,installationId:req.installationId,scope,trigger:req.trigger,
+          replyTo:req.replyTo,checkId:Number(check.id),order:req.order,native,files,results:[],
+          conversation:"refresh-"+conversation+"-"+Date.now()});
+        return {status:"queued" as const};
+      }
+      throw new Error("Stack or conversation changed during review");
+    }
     const parent = liveStack || latest.base.ref === latest.base.repo.default_branch ? undefined :
       await stackParent(octokit,owner,repo,pull,latest.base.ref);
     const synthetic=/^gh\/[^/]+\/\d+\/base$/.test(latest.base.ref);

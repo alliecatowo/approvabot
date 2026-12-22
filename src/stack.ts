@@ -154,6 +154,8 @@ export function stackKey(stack: Stack | null) {
           .slice(0, stack.index + 1)
           .map((l) => [
             l.number,
+            l.state,
+            l.isDraft,
             l.baseRefName,
             l.baseRefOid,
             l.headRefName,
@@ -164,7 +166,11 @@ export function stackKey(stack: Stack | null) {
 }
 
 export function eligibleLayer(stack: Stack, mode: string) {
-  const { index, layers, trunk } = stack;
+  const { trunk } = stack;
+  const first = stack.layers.findIndex((l) => l.state !== "MERGED");
+  if (first < 0 || first > stack.index) return false;
+  const layers = stack.layers.slice(first);
+  const index = stack.index - first;
   if (
     mode === "manual" ||
     (mode === "bottom" && index !== 0) ||
@@ -206,6 +212,7 @@ export async function lowerApprovals(
   stack: Stack,
 ) {
   for (const layer of stack.layers.slice(0, stack.index)) {
+    if (layer.state === "MERGED") continue;
     const reviews = await client.paginate(client.rest.pulls.listReviews, {
       owner,
       repo,
