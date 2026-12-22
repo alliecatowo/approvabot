@@ -251,3 +251,8 @@ it("recovers a missing confirmation and proves fixes across a rebase using the o
   expect(result.decisions[0].location).toEqual("x.rs:2");
   expect(calls).toBe(3);
 });
+it("requires evidence to escalate an earlier recommendation", () => {
+  const item = { thread: { ...thread, important: false } };
+  expect(decide(item, {}).decisions[0].promote).toBe(true);
+  expect(decide(item, { quote: "absent" }).decisions[0].promote).toBe(false);
+});

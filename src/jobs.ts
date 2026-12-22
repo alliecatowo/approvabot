@@ -25,6 +25,7 @@ export interface Snapshot {
   files: FileChange[];
   native: boolean;
   results: unknown[];
+  retry?: number;
 }
 
 export const topic = "approvabot-reviews";
@@ -52,8 +53,15 @@ export async function enqueue(state: Snapshot) {
       topic,
       { id },
       {
+        delaySeconds: state.retry ? 45 * state.retry : 0,
         idempotencyKey:
-          state.checkId + "-" + state.results.length + "-" + state.conversation,
+          state.checkId +
+          "-" +
+          state.results.length +
+          "-" +
+          state.conversation +
+          "-" +
+          (state.retry ?? 0),
       },
     );
   } catch (err) {

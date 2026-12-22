@@ -324,7 +324,7 @@ export async function review(
   };
 }
 
-/** @param {{results: any[], limit: number, save: (results: any[]) => Promise<void>} | undefined} [checkpoint]
+/** @param {{results: any[], limit: number, retry?:number, save: (results: any[],retry?:number) => Promise<void>} | undefined} [checkpoint]
  * @param {object|null} [stackContext]
  * @param {any} [policy] */
 export async function assess(
@@ -369,6 +369,7 @@ export async function assess(
     };
     // Serial within a batch, bounded fan-out across independent batches.
     // A failure aborts publication of the entire aggregate.
+    let delayed = false;
     let next = done,
       failed = false;
     async function worker() {
@@ -407,6 +408,17 @@ export async function assess(
           if (++done % 3 === 0) await progress(done, groups.length);
         } catch (err) {
           failed = true;
+          if (
+            checkpoint &&
+            (checkpoint.retry ?? 0) < 2 &&
+            (err.message === "All configured providers exhausted" ||
+              /failed\. Check credentials, model and connectivity(?: \(HTTP 5\d\d\))?$/.test(
+                err.message,
+              ))
+          ) {
+            delayed = true;
+            return;
+          }
           throw new Error(
             "Incomplete review, batch " +
               (index + 1) +
@@ -421,6 +433,18 @@ export async function assess(
     await Promise.all(
       Array.from({ length: Math.min(3, groups.length) }, worker),
     );
+    if (delayed) {
+      // Concurrent workers can finish out of order. Only store the contiguous
+      // verified prefix so no failed batch can be skipped on redelivery.
+      let prefix = 0;
+      while (results[prefix]?.result) prefix++;
+      await progress(prefix, groups.length);
+      await checkpoint.save(
+        results.slice(0, prefix),
+        (checkpoint.retry ?? 0) + 1,
+      );
+      return null;
+    }
     if (done < groups.length) {
       await checkpoint.save(results);
       return null;

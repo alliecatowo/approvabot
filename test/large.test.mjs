@@ -135,3 +135,41 @@ it("consumes both patches of a type change before the next path", () => {
   expect(files[1].patch).toContain("+new");
   expect(() => parse("")).toThrow("Invalid Git type change");
 });
+
+it("pauses on quota, resumes the verified prefix and bounds retries", async () => {
+  const files = Array.from({ length: 3 }, (_, i) => ({
+    ...f,
+    filename: "p" + i,
+    patch: f.patch + "x".repeat(94000),
+  }));
+  const save = vi.fn();
+  const provider = vi.fn(async (name, prompt) => {
+    if (prompt.includes('"p1"')) throw { status: 429 };
+    return invoke(name, prompt);
+  });
+  const run = (call, results = [], retry = 0) =>
+    assess(
+      {},
+      {},
+      { head: { sha: "h" }, changed_files: 3 },
+      files,
+      [],
+      "codex",
+      call,
+      Date.now() + 600000,
+      undefined,
+      { limit: 6, results, retry, save },
+    );
+  expect(await run(provider)).toBeNull();
+  const [prefix, retry] = save.mock.calls[0];
+  expect(prefix).toHaveLength(1);
+  expect(retry).toBe(1);
+  const resumed = vi.fn((name, prompt) => invoke(name, prompt));
+  expect((await run(resumed, [...prefix], retry)).result.summary).toContain(
+    "3 batches",
+  );
+  expect(resumed).toHaveBeenCalledTimes(2);
+  await expect(run(provider, [...prefix], 2)).rejects.toThrow(
+    "All configured providers exhausted",
+  );
+});

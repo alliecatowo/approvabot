@@ -88,11 +88,20 @@ export function adjudicate(items, rows, sources) {
       )
         action = "block";
       if (action === "block") {
-        if (thread.needsReply)
+        const promote =
+          !thread.important &&
+          row.impact === "material" &&
+          row.action === "block" &&
+          proof;
+        if (thread.needsReply || promote)
           decisions.push({
             thread,
             resolve: false,
-            message: "Keeping this open pending verification. " + reason,
+            promote,
+            message:
+              (promote
+                ? "Reclassified as blocking based on current evidence. "
+                : "Keeping this open pending verification. ") + reason,
           });
         continue;
       }

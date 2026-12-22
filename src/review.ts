@@ -147,6 +147,7 @@ export async function runReview(req: ReviewRequest) {
     let provider = "Claude Code";
     const resolutions = new Map<string,string>();
     const answers = new Map<number,string>();
+    const promotedThreads=new Set<string>();
     let saveMemory:(()=>Promise<void>)|undefined;
     if (req.order) {
       const reviewThreads=open.map(t=>({...t}));
@@ -154,7 +155,8 @@ export async function runReview(req: ReviewRequest) {
       const checkpoint=durable()?{
         results:refreshed ? [] : req.resume?.results ?? [],
         limit: req.resume ? 6 : 0,
-        save:(results:unknown[])=>enqueue({owner,repo,pull,installationId:req.installationId,scope,
+        retry: refreshed ? 0 : req.resume?.retry ?? 0,
+        save:(results:unknown[],retry=0)=>enqueue({owner,repo,pull,installationId:req.installationId,scope,retry,
           trigger:req.trigger,replyTo:req.replyTo,checkId:Number(check.id),order:req.order!,native,files,results,conversation})
       }:undefined;
       const assessment = await assess(octokit, {owner,repo,pull_number:pull},native?{...pr,...nativeTotals(files)}:pr,
@@ -170,7 +172,11 @@ export async function runReview(req: ReviewRequest) {
       const fixed = new Set<string>();
       const withdrawn = new Set<string>();
       for (const d of assessment.result.decisions) {
-        if ("withdraw" in d && d.withdraw) {
+        if ("promote" in d && d.promote) {
+          const prior=open.find(t=>t.id===d.thread.id);
+          if(prior)promotedThreads.add(prior.id);
+          answers.set(d.thread.commentId,d.message);
+        } else if ("withdraw" in d && d.withdraw) {
           withdrawn.add(d.thread.id);
           resolutions.set(d.thread.id,d.message);
         } else if (d.resolve) {
@@ -207,7 +213,7 @@ export async function runReview(req: ReviewRequest) {
     const withdrawnSet = new Set(result.withdrawn ?? []);
     for (const index of withdrawnSet) if (!open[index-1]?.replies.length && !(req.order && resolutions.has(open[index-1]?.id??"")))
       throw new Error("Cannot withdraw a finding without a maintainer reply");
-    const persisting = open.filter((_, i) => stillOpen.has(i + 1));
+    const persisting = open.filter((_, i) => stillOpen.has(i + 1)).map(t=>promotedThreads.has(t.id)?{...t,important:true}:t);
     const withdrawn = open.filter((_, i) => withdrawnSet.has(i + 1));
     const fixed = open.filter((_, i) => !stillOpen.has(i + 1) && !withdrawnSet.has(i + 1));
     const findings = sortFindings(result.findings);
@@ -370,7 +376,7 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
           .filter((c) => c.author && c.author.__typename !== "Bot" && c.author.login !== slug && MAINTAINERS.has(c.authorAssociation ?? ""))
           .map((c) => ({ author: c.author!.login, body: c.body }));
         const needsReply = pendingReply(t.comments.nodes, slug);
-        open.push({ needsReply, commit:first.originalCommit?.oid,id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body), comment: first.body, replies });
+        open.push({ needsReply, commit:first.originalCommit?.oid,id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body) || t.comments.nodes.slice(1).some(c=>c.author?.login===slug && c.body.startsWith("Reclassified as blocking based on current evidence.")), comment: first.body, replies });
       }
     }
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
