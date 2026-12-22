@@ -11,6 +11,7 @@ const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
 
 export interface Finding {
   path: string;
+  side?: "LEFT" | "RIGHT";
   line: number;
   severity: "important" | "pre-existing" | "nit";
   title: string;

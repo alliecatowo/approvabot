@@ -194,3 +194,16 @@ it("submits a single installation approval after the primary exhausts its credit
     expect(reviewInSandbox).not.toHaveBeenCalled()
   }finally{vi.unstubAllEnvs();vi.unstubAllGlobals()}
 })
+it("keeps body-only blocking findings active after an inline rejection",async()=>{
+ const first=fake();
+ found([{...nit,severity:"important"}]);
+ first.rest.pulls.createReview.mockRejectedValueOnce(http(422,"Bad anchor"));
+ await first.run();
+ const body=first.rest.pulls.createReview.mock.calls[1]![0].body;
+ const next=fake([{id:123,user:{login:"approvabot[bot]"},state:"CHANGES_REQUESTED",body}]);
+ found([]);
+ await next.run().catch(()=>{});
+ expect(next.rest.pulls.createReview).not.toHaveBeenCalled();
+ expect(next.mutations()).toEqual([]);
+ expect(JSON.stringify(next.rest.checks.update.mock.calls)).toContain("dismiss review 123");
+});

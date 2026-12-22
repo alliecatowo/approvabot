@@ -11,6 +11,7 @@ import { reviewInSandbox, type Finding } from "./sandbox.js";
 export const CHECK_NAME = "ApprovaBot";
 type Octokit = import("octokit").Octokit;
 /** An in-progress check run older than this belongs to a run that died; it no longer holds the commit. */
+const BODY_BLOCK = "<!-- approvabot:body-block -->";
 const STALE_RUN_MS = 15 * 60 * 1000;
 
 export interface ReviewRequest {
@@ -86,7 +87,7 @@ export async function runReview(req: ReviewRequest) {
       await complete("neutral","Unrelated reply","No open ApprovaBot thread matched.");
       return {status:"skipped" as const};
     }
-    await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
+    const bodyBlock = await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
     let result: ReviewResult;
     let provider = "Claude Code";
     const answers = new Map<number,string>();
@@ -103,7 +104,7 @@ export async function runReview(req: ReviewRequest) {
       result = {
         summary:assessment.result.summary,
         findings:assessment.result.comments.map(c=>({
-          severity:"important",path:c.path,line:c.line,title:"Change requested",
+          severity:"important",side:c.side === "LEFT" ? "LEFT" : "RIGHT",path:c.path,line:c.line,title:"Change requested",
           body:c.body.slice(c.body.indexOf("\n")+1),
         })),
         still_open:open.flatMap((t,i)=>fixed.has(t.id)?[]:[i+1])
@@ -132,8 +133,8 @@ export async function runReview(req: ReviewRequest) {
     const event = verdict(findings, persisting);
     const blocking = findings.filter((f) => f.severity === "important").length + persisting.filter((c) => c.important).length;
 
-    const anchors = new Map(files.map((f) => [f.filename, parsePatch(f.patch).right]));
-    const inline = findings.filter((f) => anchors.get(f.path)?.has(f.line));
+    const anchors = new Map(files.map((f) => [f.filename, parsePatch(f.patch)]));
+    const inline = findings.filter((f) => anchors.get(f.path)?.[f.side === "LEFT" ? "left" : "right"].has(f.line));
     const inBody = findings.filter((f) => !inline.includes(f));
 
     const { data: latest } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
@@ -148,10 +149,15 @@ export async function runReview(req: ReviewRequest) {
     if (req.order && JSON.stringify(open) !== JSON.stringify(await openBotThreads(octokit,owner,repo,pull,slug))) throw new Error("Conversation changed during review");
     const base = { owner, repo, pull_number: pull, commit_id: headSha, event };
     const persistingImportant = persisting.filter((c) => c.important);
-    const body = (findings.length || persistingImportant.length
-      ? reviewBody(result, findings, inBody, stats, persistingImportant)
+    if (event === "APPROVE" && bodyBlock)
+      throw new Error("A prior blocking review has findings outside inline threads. A maintainer must verify the fixes and dismiss review " + bodyBlock.id + " before approval.");
+    const bodyFor = (outside: Finding[]) => (findings.length || persistingImportant.length
+      ? reviewBody(result, findings, outside, stats, persistingImportant)
       : cleanBody(stats)).replace("Review by Claude Code.",`Review by ${provider}.`);
-    const comments = inline.map((f) => ({ path: f.path, line: f.line, side: "RIGHT" as const, body: commentBody(f) }));
+    const markedBody = (outside: Finding[]) => bodyFor(outside) +
+      (outside.some(f => f.severity === "important") ? "\n\n" + BODY_BLOCK : "");
+    const body = markedBody(inBody);
+    const comments = inline.map((f) => ({ path: f.path, line: f.line, side: f.side ?? "RIGHT" as const, body: commentBody(f) }));
     const is422 = (err: unknown) => (err as { status?: number }).status === 422;
     const target = { owner, repo, nodeId: latest.node_id, baseRef: latest.base.ref, headSha };
     // Approving: let GitHub merge once the branch's rules pass (turned on before the approval,
@@ -168,7 +174,7 @@ export async function runReview(req: ReviewRequest) {
         // GitHub rejects the whole review if it can't place one comment, so retry with every finding
         // in the body. The verdict stands: only nits and pre-existing bugs can be in an approval.
         if (!is422(err) || !comments.length) throw err;
-        await octokit.rest.pulls.createReview({ ...base, body: reviewBody(result, findings, findings, stats, persistingImportant).replace("Review by Claude Code.",`Review by ${provider}.`) });
+        await octokit.rest.pulls.createReview({ ...base, body: markedBody(findings) });
       });
     } catch (err) {
       if (armed) await disableAutoMerge(octokit, latest.node_id, log);
@@ -299,6 +305,8 @@ async function dismissStaleApprovals(octokit: Octokit, owner: string, repo: stri
         if(live.state==="APPROVED") throw new Error("Stale approval is still active");
       });
   }
+  return reviews.find(r => r.user?.login === `${slug}[bot]` &&
+    r.state === "CHANGES_REQUESTED" && r.body?.endsWith(BODY_BLOCK));
 }
 
 export type { Finding };

@@ -28,7 +28,7 @@ export function header(stats: Stats, issues: number): string {
 }
 
 export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Array<{ path: string; line: number | string; title: string }> = []): string {
-  const lines = [header(stats, findings.length), "", result.summary.trim()];
+  const lines = [header(stats, findings.length + stillOpen.length), "", result.summary.trim()];
   if (stillOpen.length) {
     lines.push("", `Still unresolved from an earlier review, and still blocking:`);
     for (const f of stillOpen) lines.push(`- \`${f.path}:${f.line}\` — ${f.title}`);

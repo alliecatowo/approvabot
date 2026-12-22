@@ -78,8 +78,23 @@ export async function gemini({
       generationConfig: { responseMimeType: "application/json" },
     }),
   });
-  if (!res.ok)
-    throw Object.assign(new Error("Gemini failed"), { status: res.status });
+  if (!res.ok) {
+    const { error } = (await res.json().catch(() => ({}))) ?? {};
+    const quota =
+      error?.status === "RESOURCE_EXHAUSTED" ||
+      error?.details?.some?.((d) =>
+        ["QUOTA_EXCEEDED", "BILLING_DISABLED", "RATE_LIMIT_EXCEEDED"].includes(
+          d?.reason,
+        ),
+      ) ||
+      /quota exceeded|insufficient credits|billing (?:is )?disabled/i.test(
+        error?.message ?? "",
+      );
+    throw Object.assign(
+      new Error(quota ? "insufficient_quota" : "Gemini failed"),
+      { status: res.status },
+    );
+  }
   const candidate = (await res.json()).candidates?.[0];
   if (candidate?.finishReason !== "STOP")
     throw new Error("Incomplete Gemini response");

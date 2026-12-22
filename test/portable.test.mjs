@@ -340,3 +340,38 @@ it("rejects parseable truncated Claude output and expired attempts", async () =>
     vi.unstubAllEnvs();
   }
 });
+it("anchors deleted files on the old side", () => {
+  const deleted = {
+    filename: "f",
+    status: "removed",
+    patch: "@@ -1 +0,0 @@\n-gone",
+  };
+  const output = JSON.stringify({
+    ...result,
+    findings: [{ path: "f", line: 1, body: "restore this" }],
+  });
+  expect(plan(output, [deleted], [], "abc").comments[0].side).toBe("LEFT");
+});
+it.each([
+  ["QUOTA_EXCEEDED", true],
+  ["PERMISSION_DENIED", false],
+])(
+  "classifies Gemini %s without exposing the response",
+  async (reason, expected) => {
+    const { gemini } = await import("../portable/gemini.mjs");
+    const { exhausted } = await import("../portable/providers.mjs");
+    const fetch = async () =>
+      Response.json(
+        { error: { details: [{ reason }], message: "private" } },
+        { status: 403 },
+      );
+    const err = await gemini({
+      auth: "api",
+      key: (x) => x,
+      required: () => "example",
+      options: { fetch },
+    }).catch((e) => e);
+    expect(err.message).not.toContain("private");
+    expect(exhausted(err)).toBe(expected);
+  },
+);
