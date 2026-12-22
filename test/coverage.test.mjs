@@ -170,3 +170,21 @@ it("fits long discussions without duplicating source for each finding", async ()
   );
   expect(r.result.decisions.map((d) => d.resolve)).toEqual([true, true]);
 });
+it("keeps exclusions and all 57 findings from a report larger than 15k", async () => {
+  const { partialReport } = await import("../portable/review.mjs");
+  const findings = Array.from({ length: 57 }, (_, i) => ({
+    path: "a",
+    line: 1,
+    body: "finding " + i + " " + "x".repeat(430),
+  }));
+  const report = await partialReport(
+    { changed_files: 2, head: { sha: "abc" } },
+    [file, { filename: "unread" }],
+    "codex",
+    Date.now() + 90000,
+    async () => JSON.stringify({ ...result, findings }),
+  );
+  expect(report.summary).toContain("finding 56 ");
+  expect(report.summary).toContain("unread");
+  expect(report.summary).not.toContain("truncated");
+});

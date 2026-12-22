@@ -528,10 +528,18 @@ export async function partialReport(
     Array.from({ length: Math.min(3, batches.length) }, worker),
   );
   excluded.push(...batches.slice(next).flat());
-  const truncate = (text) =>
-    text.length <= 15500
-      ? text
-      : text.slice(0, 15500) + "\n\n… Check output truncated.";
+  // Bound by UTF-8 bytes and only truncate between entries.
+  const truncate = (text) => {
+    if (Buffer.byteLength(text) <= 64000) return text;
+    const lines = [];
+    let bytes = 0;
+    for (const line of text.split("\n")) {
+      bytes += Buffer.byteLength(line) + 1;
+      if (bytes > 63900) break;
+      lines.push(line);
+    }
+    return lines.join("\n") + "\n\n… Check output truncated.";
+  };
   return {
     title:
       "Incomplete review · " +
@@ -555,17 +563,17 @@ export async function partialReport(
         failures.length
           ? "Failed batches: " + failures.sort((a, b) => a - b).join(", ")
           : "",
-        findings.length
-          ? "### Potential findings (" +
-            findings.length +
-            ")\n" +
-            findings.join("\n")
-          : "",
         excluded.length
           ? "### Unreviewed files (" +
             excluded.length +
             ")\n" +
             excluded.map((f) => "- `" + label(f) + "`").join("\n")
+          : "",
+        findings.length
+          ? "### Potential findings (" +
+            findings.length +
+            ")\n" +
+            findings.join("\n")
           : "",
       ]
         .filter(Boolean)
