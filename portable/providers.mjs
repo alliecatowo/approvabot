@@ -74,7 +74,17 @@ export async function ordered(order, invoke) {
     try {
       return { provider: slots[index].provider, output: await invoke(name) };
     } catch (error) {
-      if (!exhausted(error) && ["model_not_found","invalid_api_key","insufficient_permissions","account_deactivated","unsupported_country_region_territory"].includes(error.code)) throw new Error(name+" failed ("+error.code+")")
+      if (
+        !exhausted(error) &&
+        [
+          "model_not_found",
+          "invalid_api_key",
+          "insufficient_permissions",
+          "account_deactivated",
+          "unsupported_country_region_territory",
+        ].includes(error.code)
+      )
+        throw new Error(name + " failed (" + error.code + ")");
       if (!exhausted(error))
         throw new Error(
           name +

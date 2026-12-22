@@ -185,7 +185,7 @@ export async function runReview(req: ReviewRequest) {
 }
 
 const THREADS = `query($owner:String!,$repo:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
-  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{commit{oid} databaseId author{login __typename} authorAssociation body}}}}}}}`;
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{originalCommit{oid} databaseId author{login __typename} authorAssociation body}}}}}}}`;
 
 export interface OpenThread {
   commit?:string; id: string; commentId: number; path: string; line: number | string; title: string; important: boolean;
@@ -207,7 +207,7 @@ export function describeThread(t: OpenThread): string {
 
 /** The bot's own unresolved review threads. */
 async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr: number, slug: string): Promise<OpenThread[]> {
-  type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { pageInfo?:{hasNextPage:boolean};nodes: Array<{ commit?:{oid:string};databaseId: number; author: { login: string; __typename?: string } | null; authorAssociation?: string; body: string }> } };
+  type Thread = { id: string; isResolved: boolean; path: string; line: number | null; originalLine: number | null; comments: { pageInfo?:{hasNextPage:boolean};nodes: Array<{ originalCommit?:{oid:string};databaseId: number; author: { login: string; __typename?: string } | null; authorAssociation?: string; body: string }> } };
   type Page = { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: Thread[] } } } };
   const open: OpenThread[] = [];
   let after: string | null = null;
@@ -223,7 +223,7 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
           .slice(1)
           .filter((c) => c.author && c.author.__typename !== "Bot" && c.author.login !== slug && MAINTAINERS.has(c.authorAssociation ?? ""))
           .map((c) => ({ author: c.author!.login, body: c.body }));
-        open.push({ commit:first.commit?.oid,id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body), comment: first.body, replies });
+        open.push({ commit:first.originalCommit?.oid,id: t.id, commentId: first.databaseId, path: t.path, line: t.line ?? t.originalLine ?? "?", title, important: isImportant(first.body), comment: first.body, replies });
       }
     }
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;

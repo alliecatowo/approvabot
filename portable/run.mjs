@@ -35,6 +35,18 @@ async function run() {
     !env.GITHUB_TOKEN
   )
     throw new Error("Invalid review target or missing token");
+  const source = event.workflow_run;
+  const checked = source?.pull_requests?.[0];
+  if (
+    source &&
+    (source.conclusion !== "success" ||
+      source.pull_requests?.length !== 1 ||
+      checked.number !== pull_number ||
+      !checked.head?.sha ||
+      checked.head.sha !== source.head_sha ||
+      !checked.base?.sha)
+  )
+    throw new Error("Missing or mismatched source revision");
   return review(
     new Octokit({ auth: env.GITHUB_TOKEN }),
     { owner, repo, pull_number },
@@ -43,6 +55,8 @@ async function run() {
       login: env.BOT_LOGIN || "github-actions",
       dry: env.DRY_RUN === "true",
       replyTo,
+      expectedHead: checked?.head?.sha,
+      expectedBase: checked?.base?.sha,
     },
   );
 }

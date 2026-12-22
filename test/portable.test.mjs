@@ -111,7 +111,8 @@ it.each([
             databaseId: 7,
             author: { login: "github-actions" },
             body: "<!-- approvabot:v3:finding -->\nissue",
-            commit: { oid: "old" },
+            commit: { oid: "abc" },
+            originalCommit: { oid: "old" },
           },
           { databaseId: 8, author: { login: "owner" }, body: "fixed?" },
         ],
@@ -282,4 +283,14 @@ it("supports distinct federated identities and OAuth in one chain", async () => 
   await expect(ordered("claude:api,claude", attempt)).rejects.toThrow(
     "Invalid provider order",
   );
+});
+
+it("rejects a superseded source check before inference", async () => {
+  const { client } = fixture();
+  const invoke = vi.fn();
+  for (const expected of [{ expectedHead: "other" }, { expectedBase: "other" }])
+    await expect(
+      review(client, target, { ...expected, order: "claude", invoke }),
+    ).rejects.toThrow("Superseded");
+  expect(invoke).not.toHaveBeenCalled();
 });
