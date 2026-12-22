@@ -134,3 +134,39 @@ it("verifies fixes in other files against both diffs", () => {
   expect(run(patch).location).toBe("a:1");
   expect(run(file).resolve).toBe(false);
 });
+it("fits long discussions without duplicating source for each finding", async () => {
+  const patch = { ...file, patch: file.patch + "x".repeat(92000) };
+  const threads = ["T1", "T2"].map((id) => ({ id, path: "a", commit: "old" }));
+  const client = {
+    rest: {
+      repos: {
+        compareCommitsWithBasehead: async () => ({
+          data: { status: "ahead", files: [patch] },
+        }),
+      },
+    },
+  };
+  const invoke = async (_, prompt) => {
+    const payload = JSON.parse(prompt.split("\n").at(-1));
+    expect(payload.threads[1].evidencePairs).toEqual([[2, 1]]);
+    return JSON.stringify({
+      ...result,
+      decisions: threads.map(({ id }, i) => ({
+        id,
+        fixed: true,
+        evidence: i + 1,
+        reason: "verified",
+      })),
+    });
+  };
+  const r = await assess(
+    client,
+    {},
+    { head: { sha: "new" }, changed_files: 1 },
+    [patch],
+    threads,
+    "codex",
+    invoke,
+  );
+  expect(r.result.decisions.map((d) => d.resolve)).toEqual([true, true]);
+});
