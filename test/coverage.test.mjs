@@ -95,3 +95,42 @@ it("supports named Gemini credentials and rejects truncated output", async () =>
     vi.unstubAllGlobals();
   }
 });
+it("reports partial findings on a large mixed PR without producing a verdict", async () => {
+  const { partialReport } = await import("../portable/review.mjs");
+  const r = await partialReport(
+    { changed_files: 2, head: { sha: "abc" } },
+    [file, { filename: "binary" }],
+    "codex",
+    Date.now() + 90000,
+    async () =>
+      JSON.stringify({
+        ...result,
+        findings: [{ path: "a", line: 1, body: "bad branch" }],
+      }),
+  );
+  expect(r.title).toContain("1 of 2");
+  expect(r.summary).toContain("bad branch");
+  expect(r.summary).toContain("binary");
+  expect(r).not.toHaveProperty("decisions");
+});
+it("verifies fixes in other files against both diffs", () => {
+  const thread = { id: "T", commit: "old", path: "binder", needsReply: true };
+  const patch = { ...file, patch: "@@ -0,0 +1 @@\n+fix_executor()" };
+  const output = JSON.stringify({
+    ...result,
+    decisions: [
+      {
+        id: "T",
+        fixed: true,
+        evidence: 0,
+        reason: "fixed",
+        fix: { path: "a", line: 1, text: "fix_executor()" },
+      },
+    ],
+  });
+  const run = (d) =>
+    plan(output, [patch], [thread], "new", [], new Map([["old", [d]]]))
+      .decisions[0];
+  expect(run(patch).location).toBe("a:1");
+  expect(run(file).resolve).toBe(false);
+});

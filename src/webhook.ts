@@ -30,6 +30,11 @@ export function routeEvent(event: string, payload: Payload, opts: { appId: numbe
 
   switch (event) {
     case "pull_request": {
+      if (payload.action === "auto_merge_enabled") {
+        const actor = payload.pull_request?.auto_merge?.enabled_by?.login ?? payload.sender?.login;
+        if (!actor || actor !== owner || actor !== process.env.APPROVABOT_APP_ONLY_OWNER) return null;
+        return {...base, pull:payload.pull_request.number, trigger:"personal auto-merge"};
+      }
       if (!PR_ACTIONS.has(payload.action) && !(payload.action === "edited" && payload.changes?.base)) return null;
       const pr = payload.pull_request;
       if (pr.head?.repo?.full_name !== pr.base?.repo?.full_name) return null; // forks: not yet

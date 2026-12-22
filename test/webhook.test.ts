@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { routeEvent } from "../src/webhook.js";
 
 const opts = { appId: 42, slug: "approvabot" };
@@ -45,4 +45,14 @@ it("rechecks base changes but ignores ordinary edits",()=>{
  const edit={...repo,action:"edited",pull_request:pr()};
  expect(routeEvent("pull_request",edit,opts)).toBeNull();
  expect(routeEvent("pull_request",{...edit,changes:{base:{ref:{from:"dev"}}}},opts)).toMatchObject({pull:5});
+});
+it("only intercepts opted-in owner auto-merge",()=>{
+ const event=(login:string)=>routeEvent("pull_request",{...repo,action:"auto_merge_enabled",pull_request:pr({auto_merge:{enabled_by:{login}}})},opts);
+ expect(event("o")).toBeNull();
+ vi.stubEnv("APPROVABOT_APP_ONLY_OWNER","o");
+ try {
+  expect(event("o")).toMatchObject({trigger:"personal auto-merge"});
+  expect(event("approvabot[bot]")).toBeNull();
+  expect(event("someone")).toBeNull();
+ } finally { vi.unstubAllEnvs(); }
 });

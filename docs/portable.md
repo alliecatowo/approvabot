@@ -131,3 +131,11 @@ Run `npm run review:local -- https://github.com/owner/repo/pull/123` after signi
 The diff engine verifies unique file count, additions, deletions and hunk boundaries before inference. Pure renames carry old and new paths. Binary or absent patches block a verdict. Complete text diffs are reviewed in up to 32 batches of 180,000 encoded bytes with up to three workers. A single oversized file, unfinished batch, unverified file count, missing thread decision, truncated generation or denied diff read stops publication. No batch publishes independently. The reviewer can miss interactions across batches. Provider usage grows with the amount of text and number of batches.
 
 An incomplete review is a failed check. It cannot approve, request changes, enable auto-merge or resolve existing findings. A missing patch needs separate inspection or a smaller change. Retrying the same incomplete data cannot prove coverage.
+
+### Check ownership and partial reviews
+
+The hosted App elects one reviewer per comparison. Waiting deliveries use **ApprovaBot queue**. Require **ApprovaBot** from the installed App in the branch ruleset. Only the elected reviewer promotes its check to that name. It answers pending maintainer replies together.
+
+When GitHub omits patches, the hosted reviewer can inspect available batches and report potential findings in a failed check. The report lists skipped paths and never authorizes a merge or resolves a thread. This can consume provider quota even when a full review is impossible.
+
+Set `APPROVABOT_APP_ONLY_OWNER` to a personal account login to cancel owner-initiated auto-merge requests in that account's eligible same-repository PRs where App auto-merge is enabled. This includes requests made manually. Cancellation is asynchronous and cannot prevent a merge that has already completed. Other maintainers' requests are left alone.

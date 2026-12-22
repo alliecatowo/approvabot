@@ -13,8 +13,14 @@ export interface Stats {
 
 export const sortFindings = (f: Finding[]) => [...f].sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
 
+export function findingTitle(text: string) {
+  const sentence = text.trim().split(/\n|(?<=[.!?])\s/)[0] || "Change requested";
+  return sentence.length > 120 ? sentence.slice(0,117).trimEnd() + "…" : sentence;
+}
+
 export function commentBody(f: Finding): string {
-  return `**${LABEL[f.severity] ?? f.severity}** — ${f.title}\n\n${f.body.trim()}`;
+  const detail = f.body.trim().startsWith(f.title) ? f.body.trim().slice(f.title.length).trim() : f.body.trim();
+  return `**${LABEL[f.severity] ?? f.severity}** — ${f.title}` + (detail ? "\n\n" + detail : "");
 }
 
 /** The first line of a comment we posted, used to avoid repeating a finding that is still open. */
@@ -27,11 +33,14 @@ export function header(stats: Stats, issues: number): string {
   return `**ApprovaBot** · ${what} · reviewed ${stats.files} file${stats.files === 1 ? "" : "s"} (+${stats.additions}/−${stats.deletions}) at \`${stats.headSha.slice(0, 7)}\``;
 }
 
-export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Array<{ path: string; line: number | string; title: string }> = []): string {
+export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Array<{ path: string; line: number | string; title: string; commentId?:number }> = []): string {
   const lines = [header(stats, findings.length + stillOpen.length), "", result.summary.trim()];
   if (stillOpen.length) {
     lines.push("", `Still unresolved from an earlier review, and still blocking:`);
-    for (const f of stillOpen) lines.push(`- \`${f.path}:${f.line}\` — ${f.title}`);
+    for (const f of stillOpen) {
+      const label = "\`" + f.path + ":" + f.line + "\`";
+      lines.push("- " + (f.commentId ? "[" + label + "](#discussion_r" + f.commentId + ")" : label) + " — " + f.title);
+    }
   }
   if (inBody.length) {
     lines.push("");
