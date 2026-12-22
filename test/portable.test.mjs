@@ -1,6 +1,6 @@
 import { it, expect, vi } from "vitest";
 import { ordered, generate } from "../portable/providers.mjs";
-import { plan,review } from "../portable/review.mjs";
+import { plan, review } from "../portable/review.mjs";
 
 const target = { owner: "a", repo: "b", pull_number: 1 };
 const file = {
@@ -198,7 +198,7 @@ it.each(["claude", "codex"])("exchanges GitHub OIDC for %s", async (name) => {
     .mockResolvedValueOnce(
       Response.json(
         name === "claude"
-          ? { content: [{ type: "text", text: "OK" }] }
+          ? { stop_reason: "end_turn", content: [{ type: "text", text: "OK" }] }
           : {
               object: "response",
               status: "completed",
@@ -298,8 +298,39 @@ it("rejects a superseded source check before inference", async () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
-it("keeps distinct defects on one line even with an existing thread",()=>{
- const a={path:"f",line:1,body:"one"}
- const input=JSON.stringify({summary:"issues",findings:[a,a,{...a,body:"two"}],decisions:[{id:"T",fixed:false,reason:"still open"}]})
- expect(plan(input,[file],[{id:"T",path:"f",line:1}],"abc").comments).toHaveLength(2)
-})
+it("keeps distinct defects on one line even with an existing thread", () => {
+  const a = { path: "f", line: 1, body: "one" };
+  const input = JSON.stringify({
+    summary: "issues",
+    findings: [a, a, { ...a, body: "two" }],
+    decisions: [{ id: "T", fixed: false, reason: "still open" }],
+  });
+  expect(
+    plan(input, [file], [{ id: "T", path: "f", line: 1 }], "abc").comments,
+  ).toHaveLength(2);
+});
+
+it("rejects parseable truncated Claude output and expired attempts", async () => {
+  vi.stubEnv("ANTHROPIC_API_KEY", "dummy");
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        stop_reason: "max_tokens",
+        content: [{ type: "text", text: JSON.stringify(result) }],
+      }),
+    );
+  vi.stubGlobal("fetch", send);
+  try {
+    await expect(generate("claude", "test")).rejects.toThrow(
+      "Incomplete Claude",
+    );
+    await expect(generate("claude", "test", Date.now() - 1)).rejects.toThrow(
+      "deadline",
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});

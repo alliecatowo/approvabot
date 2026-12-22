@@ -238,6 +238,7 @@ export async function assess(
   threads,
   order,
   invoke = generate,
+  deadline = Date.now() + 360000,
 ) {
   const head = pr.head.sha;
   if (
@@ -271,12 +272,17 @@ export async function assess(
     const patch = comparisons
       .get(commit)
       .find((f) => f.filename === thread.path)?.patch;
-    const current = new Set(
-      files.find((f) => f.filename === thread.path)?.patch.split("\n"),
-    );
-    for (const line of patch?.split("\n") || []) {
-      if (/^\+\s*\S/.test(line) && current.has(line))
-        candidates.push({ thread: thread.id, line });
+    const current = parsePatch(
+      files.find((f) => f.filename === thread.path)?.patch,
+    ).added;
+    for (const [lineNumber, line] of parsePatch(patch).added) {
+      if (/^\+\s*\S/.test(line) && current.get(lineNumber) === line)
+        candidates.push({
+          thread: thread.id,
+          path: thread.path,
+          lineNumber,
+          line,
+        });
     }
   }
   const prompt =
@@ -290,7 +296,7 @@ export async function assess(
   if (Buffer.byteLength(prompt) > 240000)
     throw new Error("Diff and conversations too large");
   const { provider, output } = await ordered(order, (name) =>
-    invoke(name, prompt),
+    invoke(name, prompt, deadline),
   );
   const result = plan(output, files, threads, head, candidates);
   return { provider, result };

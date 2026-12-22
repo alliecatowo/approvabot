@@ -100,7 +100,10 @@ export async function reviewInSandbox(args: {
   });
   try {
     await must(sandbox, "git", ["clone", "--quiet", "--no-checkout", args.repoUrl, REPO]);
-    await must(sandbox, "git", ["-C", REPO, "checkout", "--quiet", "--detach", args.headSha]);
+    // Keep policy files on the trusted base. The explicit commit range below
+    // exposes proposed edits as diff data, including changes to review policy.
+    await must(sandbox, "git", ["-C", REPO, "checkout", "--quiet", "--detach", args.baseSha]);
+    await must(sandbox, "git", ["-C", REPO, "cat-file", "-e", args.headSha + "^{commit}"]);
     await must(sandbox, "npm", ["install", "--prefix", "/tmp/claude-code", "--no-audit", "--no-fund", CLAUDE_CODE]);
     await sandbox.updateNetworkPolicy({
       allow: {

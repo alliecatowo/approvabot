@@ -100,7 +100,7 @@ export async function ordered(order, invoke) {
 }
 
 // OAuth stays with the vendor CLI. No GitHub or other provider credentials in the child.
-async function cli(claude, prompt, key) {
+async function cli(claude, prompt, key, timeout) {
   const oauth = claude ? required(key("CLAUDE_CODE_OAUTH_TOKEN")) : undefined;
   const cwd = await mkdtemp(join(tmpdir(), "approvabot-"));
   const env = { PATH: process.env.PATH, HOME: claude ? cwd : process.env.HOME };
@@ -134,7 +134,7 @@ async function cli(claude, prompt, key) {
       const child = execFile(
         bin,
         args,
-        { cwd, env, timeout: 150000, maxBuffer: 2 ** 20 },
+        { cwd, env, timeout, maxBuffer: 2 ** 20 },
         (err, stdout, stderr) => {
           if (err || (claude && stdout.includes('"is_error":true'))) {
             if (
@@ -160,12 +160,26 @@ async function cli(claude, prompt, key) {
   }
 }
 
-export async function generate(name, prompt) {
+export async function generate(name, prompt, deadline = Date.now() + 150000) {
+  const timeout = Math.min(150000, deadline - Date.now());
+  if (timeout < 1000) throw new Error("Review deadline exceeded");
+  const signal = AbortSignal.timeout(timeout);
+
   const { provider, auth, key } = slot(name);
   const claude = provider === "claude";
-  if (auth === "oauth") return cli(claude, prompt, key);
+  if (auth === "oauth") return cli(claude, prompt, key, timeout);
   if (!["api", "wif"].includes(auth)) throw new Error("Unknown auth");
-  const options = { maxRetries: 0, timeout: 150000 };
+  const options = {
+    maxRetries: 0,
+    timeout,
+    fetch: (url, options = {}) =>
+      fetch(url, {
+        ...options,
+        signal: options.signal
+          ? AbortSignal.any([signal, options.signal])
+          : signal,
+      }),
+  };
   if (claude) {
     const credentials =
       auth === "api"
@@ -196,6 +210,8 @@ export async function generate(name, prompt) {
       max_tokens: 8192,
       messages: [{ role: "user", content: prompt }],
     });
+    if (result.stop_reason !== "end_turn")
+      throw new Error("Incomplete Claude response");
     return result.content
       .filter((c) => c.type === "text")
       .map((c) => c.text)

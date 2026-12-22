@@ -1,5 +1,10 @@
 export function parsePatch(patch) {
-  const anchors = { right: new Set(), left: new Set(), rightHunks: [] };
+  const anchors = {
+    added: new Map(),
+    right: new Set(),
+    left: new Set(),
+    rightHunks: [],
+  };
   if (!patch) return anchors;
   let oldLine = 0;
   let newLine = 0;
@@ -17,6 +22,7 @@ export function parsePatch(patch) {
     if (!hunk) continue;
     const kind = line[0];
     if (kind === "+") {
+      anchors.added.set(newLine, line);
       anchors.right.add(newLine);
       hunk[1] = newLine;
       newLine++;

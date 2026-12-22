@@ -28,8 +28,8 @@ GitHub webhook ─▶ Vercel function ─▶ Vercel Sandbox: git clone + claude 
 ```
 
 1. The webhook signature is verified, the request is answered at once, and the review runs in the background.
-2. A [Vercel Sandbox](https://vercel.com/docs/sandbox) (a throwaway microVM) clones the PR head and installs a pinned Claude Code.
-3. Claude Code runs its built-in `/code-review` on **claude-sonnet-5-5** over the PR's commits. It reads the repository itself and follows the repo's `CLAUDE.md` and `REVIEW.md`, as it would on your machine. It can only read and search: no edits, no web. In the same session it then restates its findings as JSON.
+2. A [Vercel Sandbox](https://vercel.com/docs/sandbox) (a throwaway microVM) checks out the trusted merge base and installs a pinned Claude Code.
+3. Claude Code runs its built-in `/code-review` on **claude-sonnet-5-5** over the PR's commits. It uses the merge base for review policy and the explicit commit range for proposed changes. It can only read and search: no edits, no web. In the same session it then restates its findings as JSON.
 4. The function, not the sandbox, submits one review on the exact commit it reviewed: inline comments on changed lines, anything else in the body. It is APPROVE when nothing important was found, and REQUEST_CHANGES otherwise. Each run also checks ApprovaBot's earlier open comments against the new code. Those still present keep blocking if they are important and aren't posted again. Those that are fixed get a reply saying so and are resolved. Before each run, ApprovaBot dismisses its own approvals of older commits. The **ApprovaBot** check fails on blocking findings or incomplete reviews for repositories using the credential chain or App auto-merge.
 
 ## Making its approval required

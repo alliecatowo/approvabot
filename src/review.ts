@@ -38,6 +38,7 @@ export async function runReview(req: ReviewRequest) {
   if (pr.state !== "open" || pr.draft || !pr.head.repo || pr.head.repo?.full_name !== pr.base.repo.full_name) return { status: "skipped" as const };
   const headSha = pr.head.sha;
 
+  if (req.replyTo && !(await openBotThreads(octokit, owner, repo, pull, slug)).some(t=>t.commentId===req.replyTo)) return {status:"skipped" as const};
   const scope = [owner, repo, pull, headSha, pr.base.sha].join(":");
   const { data: check } = await octokit.rest.checks.create({
     owner, repo, name: CHECK_NAME, external_id: scope, head_sha: headSha, status: "in_progress",
@@ -78,7 +79,7 @@ export async function runReview(req: ReviewRequest) {
     if (req.order) {
       const assessment = await assess(octokit, {owner,repo,pull_number:pull},pr,
         files.map(({filename,patch,additions,deletions})=>({filename,patch,additions,deletions})),
-        open.map(t=>({...t,needsReply:t.commentId===req.replyTo})),req.order);
+        open.map(t=>({...t,needsReply:t.commentId===req.replyTo})),req.order,undefined,req.deadlineMs-30000);
       provider = assessment.provider;
       const fixed = new Set<string>();
       for (const d of assessment.result.decisions) {
@@ -141,7 +142,10 @@ export async function runReview(req: ReviewRequest) {
     const target = { owner, repo, nodeId: latest.node_id, baseRef: latest.base.ref, headSha };
     // Approving: let GitHub merge once the branch's rules pass (turned on before the approval,
     // while the PR can't merge yet). Requesting changes: take back auto-merge ApprovaBot turned on.
-    const armed = Boolean(req.autoMerge) && event === "APPROVE" && !latest.auto_merge && (await enableAutoMerge(octokit, target, log));
+    // enableAutoMerge also checks for a ruleset requiring dismissal of stale
+    // approvals. A head match alone cannot protect the queued merge.
+    const armed = req.autoMerge === true && event === "APPROVE" && !latest.auto_merge &&
+      await enableAutoMerge(octokit, target, log);
     if (req.autoMerge && event === "REQUEST_CHANGES" && latest.auto_merge?.enabled_by?.login === `${slug}[bot]`) {
       await disableAutoMerge(octokit, latest.node_id, log);
     }
@@ -162,13 +166,20 @@ export async function runReview(req: ReviewRequest) {
     // older commit, so withdraw it (the newer push gets its own review).
     if (event === "APPROVE") await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
     for (const [comment_id,answer] of answers) await octokit.rest.pulls.createReplyForReviewComment({owner,repo,pull_number:pull,comment_id,body:answer});
-    await resolveFixed(octokit, owner, repo, pull, fixed, `Looks fixed at \`${headSha.slice(0, 7)}\`, so ApprovaBot resolved this. Reopen it if not.`, log);
-    await resolveFixed(octokit, owner, repo, pull, withdrawn, `ApprovaBot rechecked this at \`${headSha.slice(0, 7)}\` and accepts the reply above, so it withdrew this comment. Reopen it if that was wrong.`, log);
+    const unchanged = async (thread: OpenThread) => {
+      const live = (await openBotThreads(octokit,owner,repo,pull,slug)).find(t=>t.id===thread.id);
+      const {data:current} = await octokit.rest.pulls.get({owner,repo,pull_number:pull});
+      return current.state==="open" && current.head.sha===headSha && current.base.sha===pr.base.sha &&
+        JSON.stringify(live)===JSON.stringify(thread);
+    };
+    await resolveFixed(octokit, owner, repo, pull, unchanged, fixed, `Looks fixed at \`${headSha.slice(0, 7)}\`, so ApprovaBot resolved this. Reopen it if not.`, log);
+    await resolveFixed(octokit, owner, repo, pull, unchanged, withdrawn, `ApprovaBot rechecked this at \`${headSha.slice(0, 7)}\` and accepts the reply above, so it withdrew this comment. Reopen it if that was wrong.`, log);
 
     const title = event === "APPROVE"
       ? findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
       : `Changes requested: ${blocking} important issue${blocking === 1 ? "" : "s"}`;
-    await complete(event === "APPROVE" ? "success" : blocked, title, result.summary || title);
+    if (event === "APPROVE") await complete("success", title, result.summary || title);
+    else await complete(blocked, title, result.summary || title);
     log("reviewed", { event, autoMerge: armed, findings: findings.length, blocking, inline: inline.length, open: open.length, resolved: fixed.length, withdrawn: withdrawn.length, costUsd: result.costUsd, report: result.report?.slice(0, 3000) });
     return { status: "reviewed" as const, findings: findings.length };
   } catch (err) {
@@ -232,10 +243,12 @@ async function openBotThreads(octokit: Octokit, owner: string, repo: string, pr:
 }
 
 /** Resolve the bot's own threads that the new review found fixed or withdrew, saying so in the thread. */
-async function resolveFixed(octokit: Octokit, owner: string, repo: string, pull: number, fixed: OpenThread[], message: string, log: NonNullable<ReviewRequest["log"]>) {
+async function resolveFixed(octokit: Octokit, owner: string, repo: string, pull: number, unchanged: (t:OpenThread)=>Promise<boolean>, fixed: OpenThread[], message: string, log: NonNullable<ReviewRequest["log"]>) {
   for (const t of fixed) {
     try {
+      if (!(await unchanged(t))) continue;
       await octokit.rest.pulls.createReplyForReviewComment({ owner, repo, pull_number: pull, comment_id: t.commentId, body: message });
+      if (!(await unchanged(t))) continue;
       await octokit.graphql(`mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}`, { id: t.id });
     } catch (err) {
       log("could not resolve thread", { thread: t.id, status: (err as { status?: number }).status });
