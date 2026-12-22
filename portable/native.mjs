@@ -38,7 +38,8 @@ export function parseNative(changes, counts, sizes) {
   );
   const files = [];
   let i = 0,
-    j = 0;
+    j = 0,
+    cursor = 0;
   while (i < raw.length) {
     const [oldMode, newMode, before, after, kind] = raw[i++]
       .slice(1)
@@ -70,7 +71,17 @@ export function parseNative(changes, counts, sizes) {
       additions: 0,
       deletions: 0,
     };
-    const block = blocks[files.length];
+    // Git emits one raw T record but separate delete and create patches.
+    const parts = [blocks[cursor++]];
+    if (kind === "T") {
+      parts.push(blocks[cursor++]);
+      if (
+        !parts[0]?.split("\n")[1]?.startsWith("deleted file mode " + oldMode) ||
+        !parts[1]?.split("\n")[1]?.startsWith("new file mode " + newMode)
+      )
+        throw new Error("Invalid Git type change");
+    }
+    const block = parts.join("");
     if (!block) throw new Error("Missing Git patch");
     if (entry[1] === "-" && entry[2] === "-") {
       const size = (sha) => (/^0+$/.test(sha) ? 0 : Number(byteSize.get(sha)));
@@ -83,8 +94,13 @@ export function parseNative(changes, counts, sizes) {
     } else {
       file.additions = Number(entry[1]);
       file.deletions = Number(entry[2]);
-      const start = block.search(/^@@ /m);
-      if (start !== -1) file.patch = block.slice(start).replace(/\n$/, "");
+      const patch = parts
+        .map((part) => {
+          const start = part.search(/^@@ /m);
+          return start < 0 ? "" : part.slice(start);
+        })
+        .join("");
+      if (patch) file.patch = patch.replace(/\n$/, "");
       else if (before === after) file.metadataOnly = true;
       else if (
         [before, after].includes("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
@@ -93,11 +109,7 @@ export function parseNative(changes, counts, sizes) {
     }
     files.push(file);
   }
-  if (
-    blocks.length !== files.length ||
-    j !== stats.length - 1 ||
-    stats[j] !== ""
-  )
+  if (blocks.length !== cursor || j !== stats.length - 1 || stats[j] !== "")
     throw new Error("Unmatched Git changes");
   return files;
 }

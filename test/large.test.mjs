@@ -106,3 +106,32 @@ it("accounts for a Git manifest over 3000 paths, including binary identity", () 
     parseNative(changes, counts.subarray(0, -2), Buffer.from(after + " 100\n")),
   ).toThrow();
 });
+
+it("consumes both patches of a type change before the next path", () => {
+  const a = "a".repeat(40),
+    b = "b".repeat(40);
+  const raw = [
+    `:120000 100644 ${a} ${b} T`,
+    "link",
+    `:100644 100644 ${a} ${b} M`,
+    "next",
+    "",
+    "",
+  ].join("\0");
+  const deletion =
+    "diff --git a/link b/link\ndeleted file mode 120000\n@@ -1 +0,0 @@\n-target\n";
+  const creation =
+    "diff --git a/link b/link\nnew file mode 100644\n@@ -0,0 +1 @@\n+regular\n";
+  const next = "diff --git a/next b/next\n@@ -1 +1 @@\n-old\n+new\n";
+  const parse = (middle) =>
+    parseNative(
+      Buffer.from(raw + deletion + middle + next),
+      Buffer.from("1\t1\tlink\x001\t1\tnext\0"),
+      Buffer.alloc(0),
+    );
+  const files = parse(creation);
+  expect(files.every(completePatch)).toBe(true);
+  expect(files[0].patch).toContain("+regular");
+  expect(files[1].patch).toContain("+new");
+  expect(() => parse("")).toThrow("Invalid Git type change");
+});
