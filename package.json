@@ -14,11 +14,13 @@
     "setup": "node scripts/setup.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/claude-code": "^2.1.354",
     "@anthropic-ai/sdk": "^1.23.0",
     "@octokit/webhooks-methods": "^6.0.0",
     "@vercel/functions": "^4.0.5",
     "@vercel/sandbox": "^5.4.1",
-    "octokit": "^5.0.7"
+    "octokit": "^5.0.7",
+    "openai": "^7.80.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

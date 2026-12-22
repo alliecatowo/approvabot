@@ -1,3 +1,4 @@
+import { review } from "../portable/review.mjs";
 import { waitUntil } from "@vercel/functions";
 import { verify } from "@octokit/webhooks-methods";
 import { federationConfig } from "../src/anthropic.js";
@@ -12,7 +13,9 @@ export function GET() {
   const status = {
     endpoint: "ApprovaBot webhook; GitHub sends POSTs here",
     github_app: Boolean(process.env.GITHUB_APP_ID && process.env.GITHUB_APP_PRIVATE_KEY && process.env.GITHUB_WEBHOOK_SECRET),
-    anthropic: federationConfig(process.env) ? "federation" : "none",
+    engine: process.env.PROVIDERS ? "portable" : "sandbox",
+    anthropic: federationConfig(process.env) ? "federation" : process.env.ANTHROPIC_API_KEY ? "api" : "none",
+    openai: process.env.OPENAI_IDENTITY_PROVIDER_ID ? "federation" : process.env.OPENAI_API_KEY ? "api" : "none",
   };
   return Response.json(status);
 }
@@ -32,7 +35,7 @@ export async function POST(request: Request): Promise<Response> {
   const payload = JSON.parse(body);
   const { app, appId, slug } = await getApp();
   const job = routeEvent(event, payload, { appId, slug });
-  if (!job) return new Response("ignored", { status: 202 });
+  if (!job || (job.replyTo && !process.env.PROVIDERS)) return new Response("ignored", { status: 202 });
 
   const started = Date.now();
   const log = (msg: string, extra: Record<string, unknown> = {}) =>
@@ -46,12 +49,20 @@ export async function POST(request: Request): Promise<Response> {
           .createForIssueComment({ owner: job.owner, repo: job.repo, comment_id: job.commentId, content: "eyes" })
           .catch(() => {});
       }
+      if (process.env.PROVIDERS) {
+        const client = await app.getInstallationOctokit(job.installationId);
+        const result = await review(client, { owner: job.owner, repo: job.repo, pull_number: job.pull }, {
+          order: process.env.PROVIDERS, login: slug, replyTo: job.replyTo,
+        });
+        log("portable review", { status: result.status, provider: result.provider });
+        return;
+      }
       const outcome = await runReview({
         app, installationId: job.installationId, slug, owner: job.owner, repo: job.repo, pull: job.pull,
         trigger: job.trigger, deadlineMs: started + (MAX_DURATION_S - 15) * 1000, log,
       });
       log("done", outcome as unknown as Record<string, unknown>);
-    })().catch((err) => log("unhandled error", { error: String(err?.stack ?? err) })),
+    })().catch((err) => log("unhandled error", { error: err.request ? "GitHub request failed" : err.message })),
   );
   return new Response("accepted", { status: 202 });
 }

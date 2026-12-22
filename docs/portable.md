@@ -1,0 +1,87 @@
+# Get to approval. Get it shipped.
+
+ApprovaBot reads a pull request diff and its own open threads. It posts an advisory GitHub review with the provider and commit, anchors suggestions on changed hunks and answers follow-up questions. It never approves or merges in this mode.
+
+## GitHub Actions
+
+Save this as `.github/workflows/approvabot.yml`. Replace `REVIEWED_SHA` with a reviewed 40-character ApprovaBot commit containing the root Action. Add the two keys under Settings → Secrets and variables → Actions. For one provider, set `providers` to its name and remove the other credential. No checkout, App installation or Vercel webhook is required.
+
+```yaml
+name: ApprovaBot
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  group: approvabot-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+  cancel-in-progress: false
+jobs:
+  review:
+    if: >-
+      github.actor == github.repository_owner &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.id == github.repository_id && !github.event.pull_request.draft))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: alliecatowo/approvabot@REVIEWED_SHA
+        with:
+          providers: claude,codex
+          dry-run: 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+The example targets a personal repository. For organizations select trusted actors explicitly. Start in preview, then remove `dry-run` for publication. Preview writes the assessment to the job log. Keep logs private for private code. Avoid running the App and Action on the same PR. They have different identities and cannot deduplicate each other's reviews.
+
+Comment exactly `@approvabot review`, reply to an inline finding, use Run workflow with a PR number, or use Re-run jobs after a failure. Comments must come from an owner, member or collaborator allowed by the workflow. After a successful review the same head, base and human conversation are skipped. A new push rechecks open portable findings. Resolution requires the model to identify a fix and quote an added line present both in the PR diff and in the changes since the finding. This checks evidence, not program behavior. Deletion-only fixes and rewritten history may need manual resolution. Only portable threads started by this bot are eligible.
+
+## Credentials
+
+Set environment variables on the Action step or runner. The default is API authentication. Use separate secrets per provider.
+
+| Provider | Mode | Configuration |
+| --- | --- | --- |
+| Claude | `CLAUDE_AUTH=api` | `ANTHROPIC_API_KEY`, optional `CLAUDE_MODEL` |
+| Claude | `CLAUDE_AUTH=oauth` | `CLAUDE_CODE_OAUTH_TOKEN` from Claude Code's supported setup flow. The CLI runs with tools off. |
+| Claude | `CLAUDE_AUTH=wif` | `ANTHROPIC_AUDIENCE`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and, when scoped, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` |
+| Codex | `CODEX_AUTH=api` | `OPENAI_API_KEY`, optional `CODEX_MODEL` for the Responses API |
+| Codex | `CODEX_AUTH=oauth` | On a dedicated trusted host install Codex CLI, run `codex login` and check `codex login status` as the runner user. Uses the CLI default model. |
+| Codex | `CODEX_AUTH=wif` | `OPENAI_AUDIENCE`, `OPENAI_IDENTITY_PROVIDER_ID`, `OPENAI_SERVICE_ACCOUNT_ID` |
+
+For GitHub WIF add `id-token: write` to permissions and map the provider's settings from repository variables into the step environment. Match the exact audience and restrict the trust policy to your repository and trusted workflow/ref. See [Anthropic federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation) and [OpenAI GitHub federation](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions). Never copy interactive Codex login files into repository secrets. Use API or WIF on ephemeral GitHub runners. The stock container includes Claude Code, not a signed-in Codex CLI.
+
+Both configured providers may receive the diff and review conversation. The second gets them only on rate limits or recognized credit exhaustion. SDK retries are disabled. Invalid credentials, network errors, incomplete patches and malformed reviews stop the run. The prompt limit is 240,000 bytes, with up to 100 threads and 100 comments per owned thread. Reviews skip drafts, closed PRs and forks.
+
+## Docker
+
+Build from a trusted checkout. Set the variables below in your secret manager or shell. Supply a repository-scoped GitHub App installation token with contents read and pull requests write. Use the App slug without the bot suffix for `BOT_LOGIN`. For preview, read access suffices.
+
+```sh
+docker build -t approvabot .
+docker run --rm -e GITHUB_TOKEN -e ANTHROPIC_API_KEY -e OPENAI_API_KEY \
+  -e GITHUB_REPOSITORY=owner/repo -e PR_NUMBER=42 -e BOT_LOGIN=approvabot \
+  -e PROVIDERS=claude,codex -e DRY_RUN=true approvabot
+```
+
+Run one container per event from CI or a scheduler. Serialize jobs per PR. Remove `DRY_RUN` to publish. No checkout or inbound port is needed. For local Codex OAuth use Node 24, `npm ci` and `CODEX_AUTH=oauth PROVIDERS=codex DRY_RUN=true node portable/run.mjs` with the same GitHub environment.
+
+## GitHub App
+
+Keep the existing [Vercel setup](../README.md#running-your-own). Setting `PROVIDERS=claude,codex` opts into this advisory diff engine instead of the sandbox and its check runs. Configure API keys or WIF for both providers. Vercel supplies the deployment identity for WIF. Subscribe existing Apps to pull request review comments to process replies. Leave PROVIDERS unset to retain the original Claude sandbox.
+
+## Costs
+
+The software is open source. Actions runs consume runner time, including reruns. Standard GitHub-hosted runners in public repositories are free. Private repositories draw on included minutes and may incur charges. You pay for your own infrastructure and provider usage under your plan. See [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). No paid managed plan is required.

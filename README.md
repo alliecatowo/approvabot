@@ -1,6 +1,12 @@
 # ApprovaBot
 
-Advisory pull request reviews by Claude, posted as **approvabot[bot]**.
+<img src="https://avatars.githubusercontent.com/in/6292650?v=4" width="108" align="right" alt="ApprovaBot cat">
+
+**Get to approval. Get it shipped.**
+
+Run advisory pull request reviews with Claude or Codex. The [portable reviewer](docs/portable.md) runs in GitHub Actions, Docker or an opt-in GitHub App deployment. Choose the provider order, follow up in inline threads and recheck fixes on each push. [See the v3 roadmap](docs/roadmap.md).
+
+## Default hosted App
 
 ApprovaBot is a GitHub App that runs Claude Code's own `/code-review` on your pull requests. Nothing is custom: no prompt of ours, no config file, no finding caps. It posts the review as a `COMMENT` with inline comments on the lines that matter. It never blocks, approves or merges, and a clean PR gets a one-line "no issues found" review, so you can always tell that it ran.
 

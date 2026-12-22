@@ -39,7 +39,7 @@ const manifest = {
   redirect_url: `${local}/callback`,
   public: false,
   default_permissions: { checks: "write", contents: "read", pull_requests: "write", issues: "write", metadata: "read" },
-  default_events: ["pull_request", "issue_comment", "check_run", "check_suite"],
+  default_events: ["pull_request", "pull_request_review_comment", "issue_comment", "check_run", "check_suite"],
 };
 
 function vercel(argv, input) {

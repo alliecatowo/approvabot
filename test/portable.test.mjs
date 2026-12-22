@@ -1,0 +1,219 @@
+import { it, expect, vi } from "vitest";
+import { ordered, generate } from "../portable/providers.mjs";
+import { review } from "../portable/review.mjs";
+
+const target = { owner: "a", repo: "b", pull_number: 1 };
+const file = {
+  filename: "f",
+  patch: "@@ -1 +1 @@\n-old\n+fixed",
+  additions: 1,
+  deletions: 1,
+};
+const result = { summary: "OK", findings: [], decisions: [] };
+function fixture() {
+  const pr = {
+    state: "open",
+    changed_files: 1,
+    head: { sha: "abc", repo: { full_name: "a/b" } },
+    base: { sha: "base" },
+  };
+  const threads = [],
+    reviews = [];
+  const pulls = {
+    get: vi.fn(async () => ({ data: pr })),
+    listFiles: "files",
+    listReviews: "reviews",
+    createReview: vi.fn(async (r) =>
+      reviews.push({ ...r, user: { login: "github-actions[bot]" } }),
+    ),
+    createReplyForReviewComment: vi.fn(),
+  };
+  const client = {
+    rest: {
+      pulls,
+      repos: {
+        compareCommitsWithBasehead: vi.fn(async () => ({
+          data: { status: "ahead", files: [file] },
+        })),
+      },
+    },
+    paginate: async (method) => (method === "files" ? [file] : reviews),
+    graphql: vi.fn(async () => ({
+      repository: {
+        pullRequest: { reviewThreads: { pageInfo: {}, nodes: threads } },
+      },
+    })),
+  };
+  return { client, pulls, threads, pr };
+}
+it.each([
+  { status: 429 },
+  { status: 400, message: "Credit balance is too low" },
+])("falls through once on %o", async (error) => {
+  const { client, pulls } = fixture();
+  const invoke = vi
+    .fn()
+    .mockRejectedValueOnce(error)
+    .mockResolvedValue(JSON.stringify(result));
+  const opts = { order: "claude,codex", invoke };
+  expect(await review(client, target, opts)).toMatchObject({
+    provider: "codex",
+  });
+  expect(await review(client, target, opts)).toEqual({ status: "duplicate" });
+  expect(invoke.mock.calls.map((c) => c[0])).toEqual(["claude", "codex"]);
+  expect(pulls.createReview).toHaveBeenCalledTimes(1);
+  expect(pulls.createReview.mock.calls[0][0].body).toContain("codex · abc");
+});
+it("stops on invalid credentials without exposing the error", async () => {
+  const call = vi.fn().mockRejectedValue({ status: 401, message: "secret" });
+  await expect(ordered("codex,claude", call)).rejects.toThrow(
+    "codex failed. Check credentials, model and connectivity (HTTP 401)",
+  );
+  expect(call).toHaveBeenCalledTimes(1);
+  await expect(ordered("codex,codex", call)).rejects.toThrow(
+    "Invalid provider",
+  );
+});
+it("rejects unanchored comments and stale reviews before publication", async () => {
+  const { client, pulls, pr } = fixture();
+  const opts = {
+    order: "claude",
+    invoke: async () =>
+      JSON.stringify({
+        ...result,
+        findings: [{ path: "f", line: 5, body: "issue" }],
+      }),
+  };
+  await expect(review(client, target, opts)).rejects.toThrow("Unanchored");
+  opts.invoke = async () => {
+    pr.head.sha = "new";
+    return JSON.stringify(result);
+  };
+  await expect(review(client, target, opts)).rejects.toThrow("Stale");
+  expect(pulls.createReview).not.toHaveBeenCalled();
+});
+it.each([
+  ["+fixed", true],
+  ["+unrelated", false],
+  ["", false],
+])(
+  "replies but requires new evidence %s to resolve",
+  async (evidence, resolve) => {
+    const { client, pulls, threads } = fixture();
+    threads.push({
+      id: "T",
+      path: "f",
+      line: 1,
+      comments: {
+        pageInfo: {},
+        nodes: [
+          {
+            databaseId: 7,
+            author: { login: "github-actions" },
+            body: "<!-- approvabot:v3:finding -->\nissue",
+            commit: { oid: "old" },
+          },
+          { databaseId: 8, author: { login: "owner" }, body: "fixed?" },
+        ],
+      },
+    });
+    const invoke = async () =>
+      JSON.stringify({
+        ...result,
+        decisions: [{ id: "T", fixed: true, evidence, reason: "answer" }],
+      });
+    await review(client, target, { order: "claude", replyTo: 7, invoke });
+    expect(pulls.createReplyForReviewComment).toHaveBeenCalledOnce();
+    expect(
+      client.graphql.mock.calls.some(([q]) => q.startsWith("mutation")),
+    ).toBe(resolve);
+  },
+);
+it("ignores replies on unrelated threads", async () => {
+  const { client } = fixture();
+  expect(
+    await review(client, target, { order: "claude", replyTo: 123 }),
+  ).toEqual({ status: "ignored" });
+});
+it("uses both API adapters without retrying a rate limit", async () => {
+  vi.stubEnv("ANTHROPIC_API_KEY", "dummy");
+  vi.stubEnv("OPENAI_API_KEY", "dummy");
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { type: "rate_limit_error", message: "slow down" } },
+        { status: 429 },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        object: "response",
+        status: "completed",
+        output: [
+          { type: "message", content: [{ type: "output_text", text: "OK" }] },
+        ],
+      }),
+    );
+  vi.stubGlobal("fetch", send);
+  try {
+    expect(
+      await ordered("claude,codex", (name) => generate(name, "test")),
+    ).toEqual({ provider: "codex", output: "OK" });
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(["claude", "codex"])("exchanges GitHub OIDC for %s", async (name) => {
+  for (const key of [
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "OPENAI_SERVICE_ACCOUNT_ID",
+    "OPENAI_IDENTITY_PROVIDER_ID",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ANTHROPIC_AUDIENCE",
+    "OPENAI_AUDIENCE",
+  ])
+    vi.stubEnv(key, "dummy");
+  vi.stubEnv(
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "https://example.invalid/token?x=1",
+  );
+  vi.stubEnv("VERCEL", "0");
+  vi.stubEnv("CLAUDE_AUTH", "wif");
+  vi.stubEnv("CODEX_AUTH", "wif");
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ value: "id_token" }))
+    .mockResolvedValueOnce(
+      Response.json({ access_token: "short", expires_in: 600 }),
+    )
+    .mockResolvedValueOnce(
+      Response.json(
+        name === "claude"
+          ? { content: [{ type: "text", text: "OK" }] }
+          : {
+              object: "response",
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  content: [{ type: "output_text", text: "OK" }],
+                },
+              ],
+            },
+      ),
+    );
+  vi.stubGlobal("fetch", send);
+  try {
+    expect(await generate(name, "test")).toBe("OK");
+    expect(String(send.mock.calls[0][0])).toContain("audience=dummy");
+    expect(send).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});

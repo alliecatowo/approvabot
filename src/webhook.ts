@@ -7,6 +7,7 @@ export interface ReviewJob {
   trigger: string;
   /** Comment to acknowledge with a 👀 reaction. */
   commentId?: number;
+  replyTo?: number;
 }
 
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -34,6 +35,11 @@ export function routeEvent(event: string, payload: Payload, opts: { appId: numbe
       if (pr.head?.repo?.full_name !== pr.base?.repo?.full_name) return null; // forks: not yet
       if (pr.draft) return null;
       return { ...base, pull: pr.number, trigger: `pull_request.${payload.action}` };
+    }
+    case "pull_request_review_comment": {
+      const c = payload.comment;
+      if (payload.action !== "created" || !c?.in_reply_to_id || c.user?.type === "Bot" || !TRUSTED.has(c.author_association)) return null;
+      return { ...base, pull: payload.pull_request.number, trigger: "review reply", replyTo: c.in_reply_to_id };
     }
     case "issue_comment": {
       if (payload.action !== "created" || !payload.issue?.pull_request) return null;
