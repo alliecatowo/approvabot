@@ -8,7 +8,7 @@ Run advisory pull request reviews with Claude, Codex or Gemini. The [portable re
 
 ## Default hosted App
 
-ApprovaBot is a GitHub App that runs Claude Code's own `/code-review` on your pull requests. Nothing is custom: no prompt of ours, no config file, no finding caps. It posts inline comments on the lines that matter, and the review counts: **APPROVE** when Claude Code finds nothing important, **REQUEST_CHANGES** when it does. Nits and pre-existing bugs are reported but don't block. A review that fails or times out submits nothing, so it never approves. When explicitly enabled for a repository, it turns on auto-merge after a clean assessment, and GitHub merges once your branch rules pass.
+ApprovaBot posts inline findings and an approval or change request under the GitHub App identity. The hosted mixed engine reviews [large comparisons in resumable batches](docs/portable.md#large-changes) and supports [stacked PRs](docs/stacks.md). Each layer receives a separate verdict. The App only requests auto-merge where enabled and subject to GitHub's branch requirements. The standalone Claude Code sandbox is also available.
 
 <!-- screenshots -->
 

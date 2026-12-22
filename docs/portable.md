@@ -126,11 +126,15 @@ Run `npm run review:local -- https://github.com/owner/repo/pull/123` after signi
 - `gemini:wif:TEAM` exchanges the runner identity via Google Cloud STS. Set `GEMINI_WIF_PROVIDER_TEAM` to the full identity pool provider audience, `GEMINI_AUDIENCE_TEAM` to its permitted GitHub OIDC audience and `GEMINI_PROJECT_TEAM` to the Vertex AI project. Grant the federated principal only the required inference access.
 - `gemini:oauth` uses Google Application Default Credentials on a trusted machine with `GEMINI_PROJECT`. Run `gcloud auth application-default login` for a local user identity. This is separate from a Gemini CLI session.
 
-## Large changes and incomplete reviews
+## Large changes
 
-The diff engine verifies unique file count, additions, deletions and hunk boundaries before inference. Pure renames carry old and new paths. Binary or absent patches block a verdict. Complete text diffs are reviewed in up to 32 batches of 180,000 encoded bytes with up to three workers. Large added or deleted files without open threads can span batches, preserving the original line numbers. An unsplittable file, unfinished batch, unverified file count, missing thread decision, truncated generation or denied diff read stops publication. No batch publishes independently. The reviewer can miss interactions across batches. Provider usage grows with the amount of text and number of batches.
+ApprovaBot verifies file and line counts and parses every hunk. For missing GitHub patches or comparisons beyond the file API limit, the mixed App uses an isolated bare Git repository with the exact merge base and head. The portable runner uses local Git. Neither path checks out the proposed code. The Git manifest and independent line statistics must agree. Binary changes are reviewed by path, mode, object identity and size. The model cannot interpret their bytes.
 
-An incomplete review is a failed check. It cannot approve, request changes, enable auto-merge or resolve existing findings. A missing patch needs separate inspection or a smaller change. Retrying the same incomplete data cannot prove coverage.
+Text changes are divided into batches of up to 180,000 encoded bytes. Oversized files can span batches, including individual long lines. Up to three model calls run concurrently. Only a complete aggregate may publish. A failed batch or a changed comparison prevents a verdict. The reviewer can miss interactions across segments, and a split file's old thread stays open if the reviewer lacks sufficient context.
+
+In production, connect a private Vercel Blob store through `BLOB_READ_WRITE_TOKEN` and configure the queue trigger in `vercel.json`. The App saves compressed diffs, thread decisions and findings in the private store between worker invocations. Queue messages carry a random checkpoint identifier. Workers process up to six batches per invocation and delete consumed checkpoints. Interrupted jobs can leave orphaned objects. The installation and provider credentials are never stored in a checkpoint. Without the store, reviews run within one invocation. Self-hosted runners need Git and enough runtime for the whole comparison.
+
+There is no fixed batch-count ceiling. Memory, Git fetch time, provider context and quota, repository access, GitHub output limits and worker availability still constrain jobs. See [stacked pull requests](stacks.md) for layer review and merge options.
 
 ### Check ownership
 
