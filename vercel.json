@@ -1,7 +1,23 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "api/github.ts": { "maxDuration": 800 }
+    "api/github.ts": {
+      "maxDuration": 800
+    },
+    "api/review-worker.ts": {
+      "maxDuration": 800,
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "approvabot-reviews"
+        }
+      ]
+    }
   },
-  "rewrites": [{ "source": "/", "destination": "/api/home" }]
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/home"
+    }
+  ]
 }

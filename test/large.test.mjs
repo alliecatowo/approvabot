@@ -1,0 +1,108 @@
+import { it, expect, vi } from "vitest";
+import { assess } from "../portable/review.mjs";
+import {
+  completePatch,
+  partition,
+  requireCoverage,
+} from "../portable/coverage.mjs";
+import { parseNative, nativeTotals } from "../portable/native.mjs";
+const f = {
+  filename: "a",
+  patch: "@@ -0,0 +1 @@\n+new",
+  additions: 1,
+  deletions: 0,
+};
+const invoke = vi.fn(async (_, prompt) =>
+  JSON.stringify({
+    summary: "Checked",
+    complete: true,
+    reviewedFiles: JSON.parse(prompt.split("\n").at(-1)).files.length,
+    findings: [],
+    decisions: [],
+  }),
+);
+it("resumes more than 32 batches without skipping or replaying a batch", async () => {
+  const files = Array.from({ length: 37 }, (_, i) => ({
+    ...f,
+    filename: "a" + i,
+    patch: f.patch + "x".repeat(94000),
+  }));
+  let saved = [],
+    review;
+  const run = () =>
+    assess(
+      {},
+      {},
+      { head: { sha: "a" }, changed_files: files.length },
+      files,
+      [],
+      "codex",
+      invoke,
+      Date.now() + 500000,
+      undefined,
+      {
+        limit: 6,
+        results: saved,
+        save: async (r) => {
+          saved = JSON.parse(JSON.stringify(r));
+        },
+      },
+    );
+  for (let i = 0; i < 6; i++) expect(await run()).toBeNull();
+  expect(saved).toHaveLength(36);
+  const before = files[0];
+  files[0] = { ...before, filename: "changed" };
+  await expect(run()).rejects.toThrow("Invalid batch checkpoint");
+  files[0] = before;
+  review = await run();
+  expect(review.result.summary).toContain("37 batches");
+  expect(invoke).toHaveBeenCalledTimes(37);
+});
+it("keeps every character of huge lines and coordinates across modified hunks", () => {
+  const row = "💡".repeat(120000);
+  const file = {
+    ...f,
+    patch: "@@ -7 +7 @@\n-old\n+" + row + "\n@@ -12 +12 @@\n-x\n+y",
+    additions: 2,
+    deletions: 2,
+  };
+  const parts = partition([file]).flat();
+  expect(parts.every(completePatch)).toBe(true);
+  expect(
+    parts
+      .filter((x) => x.fragment)
+      .map((x) => x.patch.split("\n")[1].slice(1))
+      .join(""),
+  ).toBe(row);
+  expect(parts.at(-1).patch).toContain("@@ -12,1 +12,1");
+});
+it("accounts for a Git manifest over 3000 paths, including binary identity", () => {
+  const old = "0".repeat(40),
+    after = "a".repeat(40),
+    names = Array.from({ length: 3100 }, (_, i) => "src/" + i);
+  const changes = Buffer.from(
+    names
+      .map((n) => ":000000 100644 " + old + " " + after + " A\0" + n + "\0")
+      .join("") +
+      "\0" +
+      names
+        .map(
+          (n) =>
+            "diff --git a/" +
+            n +
+            " b/" +
+            n +
+            "\nBinary files /dev/null and b/" +
+            n +
+            " differ\n",
+        )
+        .join(""),
+  );
+  const counts = Buffer.from(names.map((n) => "-\t-\t" + n + "\0").join(""));
+  const files = parseNative(changes, counts, Buffer.from(after + " 100\n"));
+  expect(files.length).toBe(3100);
+  requireCoverage(nativeTotals(files), files);
+  expect(() =>
+    parseNative(changes, counts.subarray(0, -2), Buffer.from(after + " 100\n")),
+  ).toThrow();
+});

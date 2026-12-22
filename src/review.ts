@@ -1,5 +1,10 @@
-import { publishPartial } from "./partial.js";
-import { partialReport, assess,review as advisoryReview } from "../portable/review.mjs";
+import { stackParent, readStack, stackConfig, stackKey, stackLabel, eligibleLayer, lowerApprovals } from "./stack.js";
+import { createHash } from "node:crypto";
+import { durable, enqueue, type Snapshot, type FileChange } from "./jobs.js";
+import { nativeComparison } from "./native.js";
+import { nativeTotals } from "../portable/native.mjs";
+import { prepareFiles } from "../portable/coverage.mjs";
+import { assess,review as advisoryReview } from "../portable/review.mjs";
 import type { ReviewResult } from "./sandbox.js";
 import type { App } from "octokit";
 import { claudeAccessToken } from "./anthropic.js";
@@ -27,6 +32,7 @@ export interface ReviewRequest {
   trigger: string;
   autoMerge?: boolean;
   order?: string;
+  resume?: Snapshot;
   advisoryOrder?: string;
   replyTo?: number;
   deadlineMs: number;
@@ -40,6 +46,11 @@ export async function runReview(req: ReviewRequest) {
   const log = req.log ?? (() => {});
   const octokit = await req.app.getInstallationOctokit(req.installationId);
   const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
+  const scope = [owner, repo, pull, pr.head.sha, pr.base.sha, pr.base.ref].join(":");
+  if(req.resume && (req.resume.scope!==scope || pr.state!=="open" || pr.draft)){
+    await octokit.rest.checks.update({owner,repo,check_run_id:req.resume.checkId,status:"completed",conclusion:"neutral",output:{title:"Superseded review",summary:"The pull request changed while reviewing."}});
+    return {status:"superseded" as const};
+  }
   if (pr.state !== "open" || pr.draft || !pr.head.repo || pr.head.repo?.full_name !== pr.base.repo.full_name) return { status: "skipped" as const };
   const headSha = pr.head.sha;
   // Only the named account opted in. Never touch other maintainers' requests.
@@ -51,9 +62,8 @@ export async function runReview(req: ReviewRequest) {
     log("disabled owner auto-merge");
   }
 
-  if (req.replyTo && !req.advisoryOrder && !(await openBotThreads(octokit, owner, repo, pull, slug)).some(t=>t.commentId===req.replyTo)) return {status:"skipped" as const};
-  const scope = [owner, repo, pull, headSha, pr.base.sha, pr.base.ref].join(":");
-  const { data: check } = await octokit.rest.checks.create({
+  if (!req.resume && req.replyTo && !req.advisoryOrder && !(await openBotThreads(octokit, owner, repo, pull, slug)).some(t=>t.commentId===req.replyTo)) return {status:"skipped" as const};
+  const { data: check } = req.resume ? {data:{id:req.resume.checkId}} : await octokit.rest.checks.create({
     owner, repo, name: CHECK_NAME + " queue", external_id: scope, head_sha: headSha, status: "in_progress",
     output: { title: "Reviewing…", summary: `ApprovaBot is reviewing this pull request (triggered by ${req.trigger}).` },
   });
@@ -94,7 +104,7 @@ export async function runReview(req: ReviewRequest) {
       return advisory;
     }
     const open = await openBotThreads(octokit, owner, repo, pull, slug);
-    if (req.replyTo && !open.some(t=>t.commentId===req.replyTo && t.needsReply)) {
+    if (!req.resume && req.replyTo && !open.some(t=>t.commentId===req.replyTo && t.needsReply)) {
       await complete("neutral","Unrelated reply","No open ApprovaBot thread matched.");
       return {status:"skipped" as const};
     }
@@ -102,50 +112,52 @@ export async function runReview(req: ReviewRequest) {
     // outcomes must never replace a blocking verdict on the same commit.
     await octokit.rest.checks.update({owner,repo,check_run_id:Number(check.id),name:CHECK_NAME,status:"in_progress"});
     promoted = true;
-    const source = {owner,repo,pull,slug,head:headSha,base:pr.base.sha,ref:pr.base.ref};
-    const reportIncomplete = async (report: {title:string;summary:string}) => {
-      let publication: string;
+    const stack=await readStack(octokit,owner,repo,pull);
+    const config=stackConfig(owner,repo);
+    if(stack && (stack.layers[stack.index]!.headRefOid!==headSha || stack.layers[stack.index]!.baseRefOid!==pr.base.sha || stack.layers[stack.index]!.baseRefName!==pr.base.ref))
+      throw new Error("Stack moved before review");
+    const stackContext = stack && config.review==="context" ? {
+      trunk:stack.trunk,current:pull,
+      dependencies:stack.layers.slice(0,stack.index).map(l=>({pull:l.number,title:l.title,head:l.headRefOid}))
+    }:undefined;
+    const conversation=createHash("sha256").update(JSON.stringify([open,stackKey(stack),config,stackContext])).digest("hex");
+    if (req.resume && conversation!==req.resume.conversation) throw new Error("Conversation changed during review");
+    let native=req.resume?.native ?? false;
+    let files: FileChange[];
+    if(req.resume) files=req.resume.files;
+    else {
       try {
-        publication = await publishPartial(octokit,source,report,Number(check.id));
-      } catch (err) {
-        publication = "failed";
-        log("partial publication failed",{status:(err as {status?:number}).status});
-      }
-      await complete("failure", publication === "failed" ? "Partial review failed to post" : report.title, report.summary);
-      return {status:"incomplete" as const,publication};
-    };
-    // A retried push can recover a report whose check completed before publication.
-    // Explicit review requests still run a fresh assessment.
-    if (req.order && req.trigger === "pull_request.synchronize") {
-      const runs = await octokit.paginate(octokit.rest.checks.listForRef, {
-        owner,repo,ref:headSha,check_name:CHECK_NAME,filter:"all",per_page:100
-      });
-      const prior = runs.filter(r => r.app?.slug === slug && r.external_id === scope &&
-        r.status === "completed" && Number(r.id)<Number(check.id))
-        .sort((a,b)=>Number(b.id)-Number(a.id))[0];
-      if (prior?.conclusion === "failure" && prior.output.title?.startsWith("Incomplete review · ") &&
-          prior.output.summary?.startsWith("Incomplete diff for ") && !prior.output.summary.includes("Failed batches:")) {
-        const report = {title:prior.output.title,summary:prior.output.summary};
-        return await reportIncomplete(report);
+        if(pr.changed_files>3000)throw new Error("Git manifest required");
+        const listed=await octokit.paginate(octokit.rest.pulls.listFiles,{owner,repo,pull_number:pull,per_page:100});
+        if(process.env.VERCEL && req.order && listed.some(f=>!f.patch && f.status!=="renamed")) throw new Error("Git manifest required");
+        files=await prepareFiles(octokit,{owner,repo},pr,listed);
+      } catch(error) {
+        if (!process.env.VERCEL || !req.order) throw error;
+        log("fetching pinned Git comparison");
+        files=await nativeComparison(octokit,req,pr.base.sha,headSha);
+        native=true;
       }
     }
-    const files = await octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: pull, per_page: 100 });
+
     const bodyBlock = await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
     let result: ReviewResult;
     let provider = "Claude Code";
     const resolutions = new Map<string,string>();
     const answers = new Map<number,string>();
     if (req.order) {
-      const patches = files.map(({filename,patch,additions,deletions,status,previous_filename})=>({filename,patch,additions,deletions,status,previous_filename}));
-      const partial = await partialReport(pr,patches,req.order,req.deadlineMs-30000,undefined,async output=>{
-        await octokit.rest.checks.update({owner,repo,check_run_id:Number(check.id),status:"in_progress",output})
-          .catch(()=>log("could not report batch progress"));
-      });
-      if (partial) {
-        return await reportIncomplete(partial);
-      }
-      const assessment = await assess(octokit, {owner,repo,pull_number:pull},pr,
-        patches, open,req.order,undefined,req.deadlineMs-30000);
+      const checkpoint=durable()?{
+        results:req.resume?.results ?? [],
+        limit: req.resume ? 6 : 0,
+        save:(results:unknown[])=>enqueue({owner,repo,pull,installationId:req.installationId,scope,
+          trigger:req.trigger,replyTo:req.replyTo,checkId:Number(check.id),order:req.order!,native,files,results,conversation})
+      }:undefined;
+      const assessment = await assess(octokit, {owner,repo,pull_number:pull},native?{...pr,...nativeTotals(files)}:pr,
+        files, open,req.order,undefined,req.deadlineMs-30000,async (done:number,total:number)=>{
+          await octokit.rest.checks.update({owner,repo,check_run_id:Number(check.id),status:"in_progress",started_at:new Date().toISOString(),
+            output:{title:`Reviewing · ${done} of ${total} batches complete`,summary:"Waiting for every batch before posting a review."}})
+            .catch(()=>log("could not report batch progress"));
+        },checkpoint,stackContext);
+      if(!assessment)return {status:"queued" as const};
       provider = assessment.provider;
       const fixed = new Set<string>();
       for (const d of assessment.result.decisions) {
@@ -157,7 +169,7 @@ export async function runReview(req: ReviewRequest) {
       }
       result = {
         summary:assessment.result.summary,
-        findings:assessment.result.comments.map(c=>({
+        findings:assessment.result.comments.map((c:{path:string;line:number;side:string;body:string})=>({
           severity:"important",side:c.side === "LEFT" ? "LEFT" : "RIGHT",path:c.path,line:c.line,title:findingTitle(c.body.slice(c.body.indexOf("\n")+1)),
           body:c.body.slice(c.body.indexOf("\n")+1),
         })),
@@ -204,25 +216,38 @@ export async function runReview(req: ReviewRequest) {
 
     if (req.order && JSON.stringify(open) !== JSON.stringify(await openBotThreads(octokit,owner,repo,pull,slug))) throw new Error("Conversation changed during review");
     const base = { owner, repo, pull_number: pull, commit_id: headSha, event };
+    const liveStack=await readStack(octokit,owner,repo,pull);
+    if(stackKey(liveStack)!==stackKey(stack)) throw new Error("Stack changed during review");
+    const parent = liveStack || latest.base.ref === latest.base.repo.default_branch ? undefined :
+      await stackParent(octokit,owner,repo,pull,latest.base.ref);
+    const synthetic=/^gh\/[^/]+\/\d+\/base$/.test(latest.base.ref);
+    const waiting = liveStack ? !eligibleLayer(liveStack,config.merge) ||
+      (req.autoMerge && event==="APPROVE" && !(await lowerApprovals(octokit,owner,repo,slug,liveStack))) :
+      parent !== undefined || req.trigger==="stack parent closed" || synthetic;
+    const stackNote=liveStack? stackLabel(liveStack)+(waiting?" · Auto-merge held.":"") :
+      parent ? "Stacked PR · Reviewed against #"+parent+". Auto-merge waits for the parent to land and this layer to be retargeted." :
+      waiting ? "Stacked PR · Waiting for the stack manager to update the base." : "";
     const persistingImportant = persisting.filter((c) => c.important);
     if (event === "APPROVE" && bodyBlock)
       throw new Error("A prior blocking review has findings outside inline threads. A maintainer must verify the fixes and dismiss review " + bodyBlock.id + " before approval.");
+    const binary=files.filter(f=>f.binary).length;
     const bodyFor = (outside: Finding[]) => (findings.length || persistingImportant.length
       ? reviewBody(result, findings, outside, stats, persistingImportant)
-      : cleanBody(stats)).replace("Review by Claude Code.",`Review by ${provider}.`);
+      : cleanBody(stats)).replace("Review by Claude Code.",`Review by ${provider}.`) + (binary ? `\n\n${binary} binary changes reviewed by path, mode, size and Git object identity. Binary contents were not interpreted.` : "");
     const markedBody = (outside: Finding[]) => bodyFor(outside) +
+      (stackNote ? "\n\n"+stackNote : "") +
       (outside.some(f => f.severity === "important") ? "\n\n" + BODY_BLOCK : "");
     const body = markedBody(inBody) + (event === "APPROVE" ? "\n\n" + baseStamp(pr.base) : "");
     const comments = inline.map((f) => ({ path: f.path, line: f.line, side: f.side ?? "RIGHT" as const, body: commentBody(f) }));
     const is422 = (err: unknown) => (err as { status?: number }).status === 422;
-    const target = { owner, repo, nodeId: latest.node_id, baseRef: latest.base.ref, headSha };
+    const target = { owner, repo, nodeId: latest.node_id, baseRef: liveStack?.trunk ?? latest.base.ref, headSha };
     // Approving: let GitHub merge once the branch's rules pass (turned on before the approval,
     // while the PR can't merge yet). Requesting changes: take back auto-merge ApprovaBot turned on.
     // enableAutoMerge also checks for a ruleset requiring dismissal of stale
     // approvals. A head match alone cannot protect the queued merge.
-    const armed = req.autoMerge === true && event === "APPROVE" && !latest.auto_merge &&
+    const armed = req.autoMerge === true && !waiting && event === "APPROVE" && !latest.auto_merge &&
       await enableAutoMerge(octokit, target, log);
-    if (req.autoMerge && event === "REQUEST_CHANGES" && latest.auto_merge?.enabled_by?.login === `${slug}[bot]`) {
+    if (req.autoMerge && (waiting || event === "REQUEST_CHANGES") && latest.auto_merge?.enabled_by?.login === `${slug}[bot]`) {
       await disableAutoMerge(octokit, latest.node_id, log);
     }
     try {
@@ -266,7 +291,7 @@ export async function runReview(req: ReviewRequest) {
       await complete(blocked, `${what}, but cleanup failed`, `${reason}\n\nThe review was submitted, but a step after it failed. Comment \`@approvabot review\` to run it again.`).catch(() => {});
       return { status: "reviewed" as const, findings: submitted.findings };
     }
-    await complete(blocked, "Review did not complete", reason.startsWith("Incomplete diff") ? reason : `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
+    await complete("failure", "Review did not complete", reason.startsWith("Incomplete diff") ? reason : `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
     return { status: "errored" as const, reason };
   }
 }

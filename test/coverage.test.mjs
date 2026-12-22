@@ -95,24 +95,6 @@ it("supports named Gemini credentials and rejects truncated output", async () =>
     vi.unstubAllGlobals();
   }
 });
-it("reports partial findings on a large mixed PR without producing a verdict", async () => {
-  const { partialReport } = await import("../portable/review.mjs");
-  const r = await partialReport(
-    { changed_files: 2, head: { sha: "abc" } },
-    [file, { filename: "binary" }],
-    "codex",
-    Date.now() + 90000,
-    async () =>
-      JSON.stringify({
-        ...result,
-        findings: [{ path: "a", line: 1, body: "bad branch" }],
-      }),
-  );
-  expect(r.title).toContain("1 of 2");
-  expect(r.summary).toContain("bad branch");
-  expect(r.summary).toContain("binary");
-  expect(r).not.toHaveProperty("decisions");
-});
 it("verifies fixes in other files against both diffs", () => {
   const thread = { id: "T", commit: "old", path: "binder", needsReply: true };
   const patch = { ...file, patch: "@@ -0,0 +1 @@\n+fix_executor()" };
@@ -170,24 +152,6 @@ it("fits long discussions without duplicating source for each finding", async ()
   );
   expect(r.result.decisions.map((d) => d.resolve)).toEqual([true, true]);
 });
-it("keeps exclusions and all 57 findings from a report larger than 15k", async () => {
-  const { partialReport } = await import("../portable/review.mjs");
-  const findings = Array.from({ length: 57 }, (_, i) => ({
-    path: "a",
-    line: 1,
-    body: "finding " + i + " " + "x".repeat(430),
-  }));
-  const report = await partialReport(
-    { changed_files: 2, head: { sha: "abc" } },
-    [file, { filename: "unread" }],
-    "codex",
-    Date.now() + 90000,
-    async () => JSON.stringify({ ...result, findings }),
-  );
-  expect(report.summary).toContain("finding 56 ");
-  expect(report.summary).toContain("unread");
-  expect(report.summary).not.toContain("truncated");
-});
 it("allows an exact short control-flow fix but not punctuation alone", () => {
   const thread = { id: "T", commit: "old", path: "other", needsReply: true };
   for (const text of ["break;", "}"]) {
@@ -214,4 +178,95 @@ it("allows an exact short control-flow fix but not punctuation alone", () => {
     ).decisions[0];
     expect(decision.resolve).toBe(text === "break;");
   }
+});
+it("reconstructs missing text and empty file changes from verified blobs", async () => {
+  const { prepareFiles } = await import("../portable/coverage.mjs");
+  const { createHash } = await import("node:crypto");
+  const blobs = new Map();
+  const listed = ["alpha\nbeta", "", "gamma\n"].map((text, i) => {
+    const bytes = Buffer.from(text);
+    const sha = createHash("sha1")
+      .update("blob " + bytes.length + "\0")
+      .update(bytes)
+      .digest("hex");
+    blobs.set(sha, {
+      data: {
+        sha,
+        encoding: "base64",
+        size: bytes.length,
+        content: bytes.toString("base64"),
+      },
+    });
+    return {
+      filename: "file" + i,
+      sha,
+      status: i ? "removed" : "added",
+      additions: i ? 0 : 2,
+      deletions: i === 2 ? 1 : 0,
+    };
+  });
+  const client = {
+    rest: { git: { getBlob: async ({ file_sha }) => blobs.get(file_sha) } },
+  };
+  const run = () =>
+    prepareFiles(
+      client,
+      {},
+      { changed_files: 3, additions: 2, deletions: 1 },
+      listed,
+    );
+  const recovered = await run();
+  expect(recovered.every(completePatch)).toBe(true);
+  expect(recovered[0].patch).toContain("No newline");
+  expect(recovered[1].empty).toBe(true);
+  expect(recovered[2].patch).toContain("-gamma");
+  blobs.get(listed[0].sha).data.content =
+    Buffer.from("other\nbeta").toString("base64");
+  await expect(run()).rejects.toThrow("Incomplete diff");
+});
+it("inspects every segment before returning a single aggregate", async () => {
+  const huge = {
+    filename: "big",
+    status: "added",
+    additions: 3000,
+    deletions: 0,
+    patch:
+      "@@ -0,0 +1,3000 @@\n" +
+      Array.from({ length: 3000 }, (_, i) => "+" + i + "x".repeat(100)).join(
+        "\n",
+      ),
+  };
+  const pieces = [];
+  const invoke = async (_, p) => {
+    pieces.push(JSON.parse(p.split("\n").at(-1)).files[0]);
+    return JSON.stringify(result);
+  };
+  await assess(
+    {},
+    {},
+    { head: { sha: "abc" }, changed_files: 1 },
+    [huge],
+    [],
+    "codex",
+    invoke,
+  );
+  expect(pieces.length).toBe(2);
+  expect(pieces.every(completePatch)).toBe(true);
+  expect(pieces.flatMap((f) => f.patch.split("\n").slice(1))).toEqual(
+    huge.patch.split("\n").slice(1),
+  );
+  expect(pieces[1].patch).toContain("+" + (pieces[0].additions + 1) + ",");
+});
+it("rejects a reviewer explicitly describing a partial review", () => {
+  expect(() =>
+    plan(
+      JSON.stringify({
+        ...result,
+        summary: "Partial review of the available files.",
+      }),
+      [file],
+      [],
+      "head",
+    ),
+  ).toThrow("Incomplete review");
 });

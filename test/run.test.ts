@@ -14,13 +14,14 @@ interface MergeSetup { order?:string; enabled?:boolean; autoMerge?: { enabled_by
 function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = {}) {
   const pr = {
     state: "open", changed_files:1,node_id: "PR_1", auto_merge: merge.autoMerge ?? null,
-    head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", ref: "main", repo: { full_name: "o/r" } },
+    head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", ref: "main", repo: { full_name: "o/r", default_branch:"main" } },
   };
   const freshApproval = { type:"pull_request", parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true}};
   const rules = merge.rules ?? [freshApproval,{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }, {context:"ApprovaBot",integration_id:42}] } }];
   const rest = {
     pulls: {
       get: vi.fn(async () => ({ data: pr })),
+      list:vi.fn(),
       listFiles: vi.fn(),
       listReviews: vi.fn(),
       createReview: vi.fn(async (_: { event: string; body: string; comments?: unknown[] }) => {}),
@@ -44,7 +45,7 @@ function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = 
   };
   const run = () => runReview({ order:merge.order,autoMerge:merge.enabled??true,app: app as never, installationId: 1, slug, owner: "o", repo: "r", pull: 1, trigger: "test", deadlineMs: Date.now() + 60_000 });
   const mutations = () => graphql.mock.calls.filter(([q]) => q.startsWith("mutation")).map(([q, vars]) => ({ name: /\{(\w+)\(/.exec(q)![1], vars }));
-  return { rest, paginate, graphql, mutations, run };
+  return { pr,rest, paginate, graphql, mutations, run };
 }
 
 beforeEach(() => {
@@ -241,4 +242,22 @@ it("only an App response clears a pending maintainer reply",()=>{
  const comments=[bot,maintainer,outside,{author:{login:"otherbot",__typename:"Bot"}}];
  expect(pendingReply(comments,"approvabot")).toBe(true);
  expect(pendingReply([...comments,bot,outside],"approvabot")).toBe(false);
+});
+it("never posts findings or replays a prior report when one file is missing",async()=>{
+ const {rest,run,paginate,mutations}=fake([], "approvabot", {order:"codex:api"});
+ const list=paginate.getMockImplementation()!;
+ paginate.mockImplementation(async route=>route===rest.pulls.listFiles?[{filename:"binary",status:"added",additions:0,deletions:0}]:list(route));
+ expect(await run()).toMatchObject({status:"errored",reason:expect.stringContaining("Incomplete diff")});
+ expect(rest.pulls.createReview).not.toHaveBeenCalled();
+ expect(mutations()).toEqual([]);
+ expect(rest.checks.update).toHaveBeenLastCalledWith(expect.objectContaining({conclusion:"failure"}));
+});
+it("reviews the current layer but does not queue a merge into an open parent",async()=>{
+ const {pr,paginate,run,mutations,rest}=fake();
+ pr.base.ref="feature/parent";
+ const list=paginate.getMockImplementation()!;
+ paginate.mockImplementation(async route=>route===rest.pulls.list?[{number:17,head:{ref:"feature/parent",repo:{full_name:"o/r"}}}]:list(route));
+ expect((await run()).status).toBe("reviewed");
+ expect(mutations()).toEqual([]);
+ expect(rest.pulls.createReview).toHaveBeenCalledWith(expect.objectContaining({body:expect.stringContaining("#17")}));
 });
