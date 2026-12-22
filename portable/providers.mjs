@@ -74,6 +74,7 @@ export async function ordered(order, invoke) {
     try {
       return { provider: slots[index].provider, output: await invoke(name) };
     } catch (error) {
+      if (!exhausted(error) && ["model_not_found","invalid_api_key","insufficient_permissions","account_deactivated","unsupported_country_region_territory"].includes(error.code)) throw new Error(name+" failed ("+error.code+")")
       if (!exhausted(error))
         throw new Error(
           name +
@@ -209,7 +210,7 @@ export async function generate(name, prompt) {
     organization: process.env[key("OPENAI_ORGANIZATION")] || null,
     project: process.env[key("OPENAI_PROJECT")] || null,
   }).responses.create({
-    model: process.env.CODEX_MODEL || "gpt-5.2-codex",
+    model: process.env.CODEX_MODEL || "gpt-6.2-sol",
     input: prompt,
     store: false,
   });
