@@ -10,6 +10,12 @@ inputs:
   pr:
     description: Pull request number for manual runs
     default: ''
+  expected-head:
+    description: Exact head SHA required for this review
+    default: ''
+  expected-base:
+    description: Exact base SHA required for this review
+    default: ''
   dry-run:
     description: Preview without writing to GitHub
     default: 'false'
@@ -25,6 +31,8 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
         PROVIDERS: ${{ inputs.providers }}
+        EXPECTED_HEAD: ${{ inputs.expected-head }}
+        EXPECTED_BASE: ${{ inputs.expected-base }}
         PR_NUMBER: ${{ inputs.pr }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |

@@ -47,6 +47,12 @@ async function run() {
       !checked.base?.sha)
   )
     throw new Error("Missing or mismatched source revision");
+  if (
+    source &&
+    ((env.EXPECTED_HEAD && env.EXPECTED_HEAD !== checked.head.sha) ||
+      (env.EXPECTED_BASE && env.EXPECTED_BASE !== checked.base.sha))
+  )
+    throw new Error("Checked revisions disagree");
   return review(
     new Octokit({ auth: env.GITHUB_TOKEN }),
     { owner, repo, pull_number },
@@ -55,8 +61,8 @@ async function run() {
       login: env.BOT_LOGIN || "github-actions",
       dry: env.DRY_RUN === "true",
       replyTo,
-      expectedHead: checked?.head?.sha,
-      expectedBase: checked?.base?.sha,
+      expectedHead: checked?.head?.sha || env.EXPECTED_HEAD,
+      expectedBase: checked?.base?.sha || env.EXPECTED_BASE,
     },
   );
 }

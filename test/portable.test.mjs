@@ -94,6 +94,9 @@ it("rejects unanchored comments and stale reviews before publication", async () 
 });
 it.each([
   ["+fixed", true],
+  ["1", true],
+  [1, true],
+  ["2", false],
   ["+unrelated", false],
   ["", false],
 ])(
