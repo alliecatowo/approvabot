@@ -44,3 +44,31 @@ Graphite can merge a prefix and restack remaining work. Use manual merge mode an
 ## References
 
 GitHub documents [stack semantics and protection rules](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests), [stack APIs](https://docs.github.com/en/rest/pulls/stacks) and [asynchronous merge requests](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously). ApprovaBot requests native auto-merge through the existing installation client. It does not directly invoke the asynchronous merge endpoint. See also [Graphite stack merge](https://graphite.com/docs/merge-pull-requests), [manual restacking](https://graphite.com/docs/merge-stack-prs-github) and [ghstack's branch model](https://github.com/ezyang/ghstack).
+
+## Verifying findings and handling follow-ups
+
+The hosted mixed-provider reviewer asks a separate model call to challenge proposed findings and reassess earlier threads. Both calls use the configured provider order and may use the same model. Reviewers get the immediate diff and can request bounded read-only source excerpts from the exact head, base, or a named lower layer in context mode. Findings stay on the PR that introduces them. An upstream fix only counts when present in the reviewed revision.
+
+The reviewer distinguishes blocking material defects, recommendations and informational comments. A retraction or a downgrade of a blocker requires a quoted excerpt from the supplied evidence. Fixes require changed-line evidence plus independent confirmation. Reviewers should explain incorrect earlier findings in-thread. Checks distinguish fixes from withdrawals, reclassification and follow-ups.
+
+Reply directly on a bot thread with `I'll follow up in #123` or `@approvabot defer to #123` to request deferral. ApprovaBot checks repository write access, considers the latest trusted reply and only accepts a deferral for a minor issue. A promise cannot clear a material blocker. Deferral records the decision in the thread and resolves it without claiming a code fix. It does not create a ticket or verify the referenced ticket.
+
+In production, private Blob storage keeps per-installation and per-PR patch hashes and a rolling history of up to 1,500 decisions, including short titles and reasons that may quote code. The next review uses matching paths to focus on new behavior and dependency changes. It still reads the complete diff. Resolved GitHub thread titles provide additional context. Remove the corresponding private decisions blob to reset stored decisions. Existing GitHub discussions remain visible.
+
+### Optional project references
+
+The hosted reviewer reads excerpts of AGENTS.md, README.md and CONTRIBUTING.md at the base revision. Configure extra documentation and an optional public GitHub upstream in the deployment's `APPROVABOT_CONTEXT_OVERRIDES` environment variable. Use lowercase repository keys and pin the reference implementation to a full commit SHA. For example, replace the sample repository names and SHA below.
+
+```json
+{
+  "org/service": {
+    "docs": ["docs/compatibility.md", "contracts/architecture.md"],
+    "upstream": {
+      "repository": "example/reference",
+      "sha": "0123456789abcdef0123456789abcdef01234567"
+    }
+  }
+}
+```
+
+Lookup requests are bounded and optional. They use supported source and documentation paths only. Public upstream reads send no installation token. Missing context is not evidence that a prior blocker was wrong. The verifier does not run PR code or execute test suites.

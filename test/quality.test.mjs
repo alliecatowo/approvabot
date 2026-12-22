@@ -143,3 +143,111 @@ it("selects only a configured, immutable upstream", async () => {
     repositoryContext("org", "repo", json.replace(upstream.sha, "main")),
   ).toThrow();
 });
+it("reads documentation at base and code at exact dependency heads, and checks follow-up authority", async () => {
+  const { buildContext } = await import("../src/context.ts");
+  const getContent = vi.fn(async ({ ref }) => ({
+    data: {
+      type: "file",
+      encoding: "base64",
+      size: 12,
+      content: Buffer.from("source at " + ref).toString("base64"),
+    },
+  }));
+  const client = {
+    rest: {
+      repos: {
+        getContent,
+        getCollaboratorPermissionLevel: vi.fn(async ({ username }) => ({
+          data: { permission: username === "writer" ? "write" : "read" },
+        })),
+      },
+    },
+  };
+  const open = ["writer", "reader"].map((author) => ({
+    ...thread,
+    replies: [{ author, body: "I'll follow up in #1" }],
+  }));
+  const policy = await buildContext(
+    client,
+    "org",
+    "repo",
+    11,
+    "head",
+    "base",
+    [],
+    open,
+    100,
+    "intent",
+    [],
+    [{ pull: 10, head: "parent" }],
+  );
+  expect(open.map((t) => !!t.followUp)).toEqual([true, false]);
+  expect(policy.project.docs[0].text).toBe("source at base");
+  const context = await policy.context(
+    [],
+    [
+      { path: "src/a.rs", layer: 10 },
+      { path: "src/b.rs", layer: 9 },
+      { path: "../foo.rs" },
+      { path: "https://example.com/foo.rs" },
+    ],
+  );
+  expect(context.map((row) => row.ref)).toEqual(["parent", "head"]);
+});
+it("recovers a missing confirmation and proves fixes across a rebase using the old blob", async () => {
+  const client = {
+    rest: {
+      repos: {
+        compareCommitsWithBasehead: async () => ({
+          data: { status: "diverged", files: [] },
+        }),
+      },
+    },
+  };
+  const file = {
+    filename: "x.rs",
+    patch: "@@ -0,0 +1,2 @@\n+return existing;\n+return corrected;",
+    additions: 2,
+    deletions: 0,
+  };
+  const policy = {
+    original: async () => "return existing;",
+    same: new Set(),
+    hints: () => ({}),
+    context: async () => [],
+  };
+  let calls = 0;
+  const invoke = vi.fn(async (_, prompt) => {
+    if (!calls++) return JSON.stringify({ summary: "ok", complete: false });
+    if (prompt.startsWith("You are an independent"))
+      return JSON.stringify({
+        reviews: [{ ...row, action: "fixed", quote: "return corrected;" }],
+      });
+    expect(prompt).toContain('"evidencePairs":[[1,2]]');
+    return JSON.stringify({
+      complete: true,
+      reviewedFiles: 1,
+      summary: "ok",
+      findings: [],
+      decisions: [
+        { id: "t", fixed: true, evidence: 1, reason: "Uses corrected value." },
+      ],
+    });
+  });
+  const { result } = await assess(
+    client,
+    {},
+    { head: { sha: "new" }, changed_files: 1 },
+    [file],
+    [{ ...thread, commit: "old" }],
+    "codex:api",
+    invoke,
+    undefined,
+    undefined,
+    undefined,
+    null,
+    policy,
+  );
+  expect(result.decisions[0].location).toEqual("x.rs:2");
+  expect(calls).toBe(3);
+});

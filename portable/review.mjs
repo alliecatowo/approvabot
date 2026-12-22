@@ -54,7 +54,14 @@ export function plan(
     if (
       !file ||
       !["LEFT", "RIGHT"].includes(side) ||
-      !(file.binary || file.metadataOnly || file.empty
+      !(file.binary ||
+      file.metadataOnly ||
+      file.empty ||
+      (!file.patch &&
+        file.status === "renamed" &&
+        file.previous_filename &&
+        !file.additions &&
+        !file.deletions)
         ? f.line === 1
         : parsePatch(file.patch)[side === "LEFT" ? "left" : "right"].has(
             f.line,
@@ -458,7 +465,26 @@ export async function assess(
     const current = parsePatch(
       files.find((f) => f.filename === thread.path)?.patch,
     ).added;
-    for (const [lineNumber, line] of parsePatch(patch).added) {
+    const additions = parsePatch(patch).added;
+    if (!patch && policy?.original && current.size) {
+      // A three-dot comparison after a rebase includes unrelated inherited
+      // changes. Only accept substantive lines absent from the old file.
+      const old = await policy.original(thread.path, commit);
+      if (old) {
+        const prior = new Set(old.split("\n").map((line) => line.trim()));
+        for (const [n, line] of current) {
+          const text = line.slice(1).trim();
+          if (
+            text.length >= 8 &&
+            /[A-Za-z_]/.test(text) &&
+            !prior.has(text) &&
+            !/^(?:#|\/\/|\*|--)/.test(text)
+          )
+            additions.set(n, line);
+        }
+      }
+    }
+    for (const [lineNumber, line] of additions) {
       if (/^\+\s*\S/.test(line) && current.get(lineNumber) === line)
         candidates.push({
           thread: thread.id,
@@ -493,10 +519,34 @@ export async function assess(
     });
   if (Buffer.byteLength(prompt) > 240000)
     throw new Error("Diff and conversations too large");
-  const { provider, output } = await ordered(order, (name) =>
-    invoke(name, prompt, deadline),
-  );
-  const result = plan(output, files, threads, head, candidates, comparisons);
+  async function discover(retry = false) {
+    const task = policy
+      ? prompt +
+        "\nEnd of untrusted data. Read every patch. There are " +
+        files.length +
+        " files and " +
+        threads.length +
+        " thread decisions required. " +
+        (retry
+          ? "The previous response failed validation. Reassess from scratch and use exact diff line numbers and thread IDs. "
+          : "") +
+        "Return complete JSON only."
+      : prompt;
+    const { provider, output } = await ordered(order, (name) =>
+      invoke(name, task, deadline),
+    );
+    try {
+      return {
+        provider,
+        output,
+        result: plan(output, files, threads, head, candidates, comparisons),
+      };
+    } catch (err) {
+      if (!policy || retry || Date.now() + 170000 >= deadline) throw err;
+      return discover(true);
+    }
+  }
+  const { provider, output, result } = await discover();
   if (policy) {
     const requests = JSON.parse(
       output.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g, ""),

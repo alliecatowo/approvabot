@@ -160,6 +160,13 @@ export async function buildContext(
   return {
     same,
     project,
+    // No ancestor assumption after a force push. Read the exact old blob.
+    original: (path: string, sha: string) =>
+      permitted(path) &&
+      !path.startsWith("upstream/") &&
+      /^[a-f0-9]{40}$/.test(sha)
+        ? source(path, sha)
+        : Promise.resolve(""),
     hints(group: FileChange[]) {
       const paths = new Set(group.map((f) => f.filename));
       return {
