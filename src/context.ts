@@ -65,7 +65,10 @@ export function relatedCode(files: FileChange[], path: string, claim: string) {
   ]
     .sort((a, b) => b.length - a.length)
     .slice(0, 6);
-  const hits = [];
+  const hits = new Map<
+    string,
+    { path: string; term: string; text: string; score: number }
+  >();
   for (const term of terms) {
     for (const file of files) {
       if (file.filename === path || !file.patch) continue;
@@ -74,19 +77,29 @@ export function relatedCode(files: FileChange[], path: string, claim: string) {
       while (at >= 0) {
         const start = patch.lastIndexOf("\n", at) + 1;
         if (patch[start] === "+" || patch[start] === " ") {
-          hits.push({
-            path: file.filename,
-            term,
-            text: patch.slice(Math.max(start - 160, at - 280), at + 300),
-          });
-          break;
+          // Score executable call sites before prose and spread the budget
+          // across symbols, even if documentation sorts before the caller.
+          const score =
+            (/\.mdx?$/i.test(file.filename) ? 0 : 8) +
+            (/^\s*\(/.test(patch.slice(at + term.length, at + term.length + 12))
+              ? 4
+              : 0) +
+            (term.includes("::") || term.includes(".") ? 2 : 0) +
+            (patch[start] === "+" ? 1 : 0);
+          if (score > (hits.get(term)?.score ?? -1)) {
+            hits.set(term, {
+              path: file.filename,
+              term,
+              score,
+              text: patch.slice(Math.max(start - 160, at - 280), at + 390),
+            });
+          }
         }
         at = patch.indexOf(term, at + term.length);
       }
-      if (hits.length === 3) return hits;
     }
   }
-  return hits;
+  return [...hits.values()].sort((a, b) => b.score - a.score).slice(0, 4);
 }
 
 export async function buildContext(

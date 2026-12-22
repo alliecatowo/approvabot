@@ -271,3 +271,21 @@ it("retrieves current call sites from other batches, ignoring deleted lines", as
   expect(hits.map((h) => h.path)).toEqual(["b.rs"]);
   expect(hits[0].text).toContain("+let handle");
 });
+
+it("does not let earlier documentation mentions crowd out a call site", async () => {
+  const { relatedCode } = await import("../src/context.ts");
+  const files = [
+    ...Array.from({ length: 5 }, (_, n) => ({
+      filename: n + ".md",
+      patch: "+SessionContext::stream StreamResponse transport::install()",
+    })),
+    { filename: "other.rs", patch: "+StreamResponse" },
+    { filename: "init.rs", patch: "+let handle = transport::install(io);" },
+  ];
+  const hits = relatedCode(
+    files,
+    "stream.rs",
+    "No startup call to `transport::install` for `SessionContext::stream` and `StreamResponse`.",
+  );
+  expect(hits[0].path).toBe("init.rs");
+});
