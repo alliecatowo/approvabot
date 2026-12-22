@@ -1,4 +1,4 @@
-import { assess } from "../portable/review.mjs";
+import { assess,review as advisoryReview } from "../portable/review.mjs";
 import type { ReviewResult } from "./sandbox.js";
 import type { App } from "octokit";
 import { claudeAccessToken } from "./anthropic.js";
@@ -23,6 +23,7 @@ export interface ReviewRequest {
   trigger: string;
   autoMerge?: boolean;
   order?: string;
+  advisoryOrder?: string;
   replyTo?: number;
   deadlineMs: number;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
@@ -38,7 +39,7 @@ export async function runReview(req: ReviewRequest) {
   if (pr.state !== "open" || pr.draft || !pr.head.repo || pr.head.repo?.full_name !== pr.base.repo.full_name) return { status: "skipped" as const };
   const headSha = pr.head.sha;
 
-  if (req.replyTo && !(await openBotThreads(octokit, owner, repo, pull, slug)).some(t=>t.commentId===req.replyTo)) return {status:"skipped" as const};
+  if (req.replyTo && !req.advisoryOrder && !(await openBotThreads(octokit, owner, repo, pull, slug)).some(t=>t.commentId===req.replyTo)) return {status:"skipped" as const};
   const scope = [owner, repo, pull, headSha, pr.base.sha].join(":");
   const { data: check } = await octokit.rest.checks.create({
     owner, repo, name: CHECK_NAME, external_id: scope, head_sha: headSha, status: "in_progress",
@@ -64,8 +65,21 @@ export async function runReview(req: ReviewRequest) {
     return { status: "duplicate" as const };
   };
   try {
-    const first = await yieldTo();
+    let first = await yieldTo();
+    while(req.replyTo && first!==null){
+      if(Date.now()+45000>=req.deadlineMs) throw new Error("Review queue deadline reached. Retry the reply.");
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      first=await yieldTo();
+    }
     if (first !== null) return duplicate(first);
+    if(req.advisoryOrder){
+      const advisory=await advisoryReview(octokit,{owner,repo,pull_number:pull},{
+        order:req.advisoryOrder,login:slug,replyTo:req.replyTo,expectedHead:headSha,expectedBase:pr.base.sha,
+        beforeWrite:async()=>{if(await yieldTo()!==null)throw new Error("Another delivery owns this review");}
+      });
+      await complete("neutral","Advisory review",advisory.status);
+      return advisory;
+    }
     const files = await octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: pull, per_page: 100 });
     const open = await openBotThreads(octokit, owner, repo, pull, slug);
     if (req.replyTo && !open.some(t=>t.commentId===req.replyTo)) {
@@ -78,7 +92,7 @@ export async function runReview(req: ReviewRequest) {
     const answers = new Map<number,string>();
     if (req.order) {
       const assessment = await assess(octokit, {owner,repo,pull_number:pull},pr,
-        files.map(({filename,patch,additions,deletions})=>({filename,patch,additions,deletions})),
+        files.map(({filename,patch,additions,deletions,status,previous_filename})=>({filename,patch,additions,deletions,status,previous_filename})),
         open.map(t=>({...t,needsReply:t.commentId===req.replyTo})),req.order,undefined,req.deadlineMs-30000);
       provider = assessment.provider;
       const fixed = new Set<string>();
@@ -190,7 +204,7 @@ export async function runReview(req: ReviewRequest) {
       await complete(blocked, `${what}, but cleanup failed`, `${reason}\n\nThe review was submitted, but a step after it failed. Comment \`@approvabot review\` to run it again.`).catch(() => {});
       return { status: "reviewed" as const, findings: submitted.findings };
     }
-    await complete(blocked, "Review did not complete", `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
+    await complete(blocked, "Review did not complete", reason.startsWith("Incomplete diff") ? reason : `${reason}\n\nNo review was submitted, so nothing was approved. Comment \`@approvabot review\` to try again.`).catch(() => {});
     return { status: "errored" as const, reason };
   }
 }
@@ -279,7 +293,11 @@ async function dismissStaleApprovals(octokit: Octokit, owner: string, repo: stri
     if (r.commit_id === current.head.sha) continue;
     await octokit.rest.pulls
       .dismissReview({ owner, repo, pull_number: pull, review_id: Number(r.id), message: "New commits were pushed; ApprovaBot is reviewing them again.", event: "DISMISS" })
-      .catch((err: unknown) => log("could not dismiss stale approval", { review: r.id, status: (err as { status?: number }).status }));
+      .catch(async (err: unknown) => {
+        log("rechecking stale approval", { review:r.id,status:(err as {status?:number}).status });
+        const {data:live}=await octokit.rest.pulls.getReview({owner,repo,pull_number:pull,review_id:Number(r.id)});
+        if(live.state==="APPROVED") throw new Error("Stale approval is still active");
+      });
   }
 }
 

@@ -4,7 +4,7 @@
 
 **Get to approval. Get it shipped.**
 
-Run advisory pull request reviews with Claude or Codex. The [portable reviewer](docs/portable.md) runs in GitHub Actions, Docker or an opt-in GitHub App deployment. Choose the provider order, follow up in inline threads and recheck fixes on each push. [See the v3 roadmap](docs/roadmap.md).
+Run advisory pull request reviews with Claude, Codex or Gemini. The [portable reviewer](docs/portable.md) runs in GitHub Actions, Docker or an opt-in GitHub App deployment. Choose the provider order, follow up in inline threads and recheck fixes on each push. [See the v3 roadmap](docs/roadmap.md).
 
 ## Default hosted App
 
@@ -36,7 +36,7 @@ GitHub webhook ─▶ Vercel function ─▶ Vercel Sandbox: git clone + claude 
 
 In a repository ruleset (or branch protection) for your default branch, turn on **Require a pull request before merging**. Set **Required approvals** to 1 and turn on **Dismiss stale pull request approvals when new commits are pushed**. Optionally, turn on **Require conversation resolution before merging** so that a human has to resolve any thread ApprovaBot left open.
 
-Set `APPROVABOT_AUTO_MERGE_REPOS` to a comma-separated list of exact `owner/repo` names. Only the installed App uses this setting. For these repositories, ApprovaBot requests GitHub's auto-merge (squash) for that commit, so the pull request merges as soon as your branch rules pass. It never merges directly or bypasses a rule. It requires a status check and a ruleset that requires at least one approval and dismisses stale approvals after pushes. It turns auto-merge off again if a later review requests changes. To use it, turn on **Allow auto-merge** and **Allow squash merging** in the repository settings.
+Set `APPROVABOT_AUTO_MERGE_REPOS` to exact repository names or use [installation defaults](docs/portable.md#installation-defaults). Only the installed App uses this setting. For these repositories, ApprovaBot requests GitHub's auto-merge (squash) for that commit, so the pull request merges as soon as your branch rules pass. It never merges directly or bypasses a rule. It requires a status check and a ruleset that requires at least one approval and dismisses stale approvals after pushes. It turns auto-merge off again if a later review requests changes. To use it, turn on **Allow auto-merge** and **Allow squash merging** in the repository settings.
 
 GitHub counts an approval only from someone with write access, so the App asks for **Contents: Read and write**. It also asks for **Workflows: Read and write**, without which GitHub refuses to merge pull requests that change `.github/workflows`. ApprovaBot never pushes with either. The token it mints for the sandbox's clone is narrowed to read-only on the one repository. Pull requests from forks are never reviewed (their content could try to talk the reviewer into approving), so they still need a human approval.
 

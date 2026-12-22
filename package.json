@@ -11,7 +11,8 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "setup": "node scripts/setup.mjs"
+    "setup": "node scripts/setup.mjs",
+    "review:local": "node --env-file-if-exists=.env.local scripts/local-review.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-code": "^2.1.354",
@@ -19,6 +20,7 @@
     "@octokit/webhooks-methods": "^6.0.0",
     "@vercel/functions": "^4.0.5",
     "@vercel/sandbox": "^5.4.1",
+    "google-auth-library": "^11.4.1",
     "octokit": "^5.0.7",
     "openai": "^7.80.0"
   },

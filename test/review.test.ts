@@ -11,7 +11,7 @@ describe("parseResult", () => {
     expect(parseResult(out, 0)).toEqual({ summary: "ok", findings: [f()], still_open: [], withdrawn: [] });
   });
   const parse = (earlier: unknown, findings: unknown[] = []) =>
-    parseResult(JSON.stringify({ structured_output: { summary: "", findings, earlier } }), 0, "", 2);
+    parseResult(JSON.stringify({ structured_output: { summary: "Reviewed all files", findings, earlier } }), 0, "", 2);
   const fixed = (n: unknown) => ({ n, status: "fixed" });
   const open = (n: unknown) => ({ n, status: "still_open" });
   it("requires one answer for every earlier comment", () => {
@@ -100,3 +100,10 @@ describe("requiresChecks", () => {
     expect(requiresChecks([], undefined)).toBe(false);
   });
 });
+
+it("blocks a denied diff read even when Claude restates it as no findings",()=>{
+ for(const response of [
+  {structured_output:{summary:"Bash was denied partway through, so I never read the diff and there is nothing to restate.",findings:[],earlier:[]}},
+  {permission_denials:[{tool_name:"Bash"}],structured_output:{summary:"No findings",findings:[],earlier:[]}}
+ ])expect(()=>parseResult(JSON.stringify(response),0)).toThrow(/Incomplete/)
+})

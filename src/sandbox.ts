@@ -1,3 +1,4 @@
+import {requireReadable} from "../portable/coverage.mjs";
 import { Sandbox } from "@vercel/sandbox";
 
 export const MODEL = "claude-sonnet-5-5";
@@ -211,6 +212,8 @@ function resultText(stdout: string, exitCode: number | null, stderr: string): st
     throw new Error(`Claude Code exited ${exitCode} without a result: ${(stderr || stdout).slice(-500)}`);
   }
   if (json?.is_error || typeof json?.result !== "string") throw new Error(`Claude Code did not finish the review: ${String(json?.result ?? stderr).slice(0, 500)}`);
+  if(exitCode!==0 || (json as {permission_denials?:unknown[]}).permission_denials?.length) throw new Error("Incomplete Claude review. A tool was denied or failed.");
+  requireReadable(json.result);
   return json.result;
 }
 
@@ -228,6 +231,8 @@ export function parseResult(stdout: string, exitCode: number | null, stderr = ""
   const out = json.structured_output;
   // The verdict rests on these fields, so anything unexpected in them fails the run.
   if (exitCode !== 0 || !Array.isArray(out.findings) || typeof out.summary !== "string") throw new Error("Incomplete Claude review");
+  requireReadable(out.summary);
+  if ((json as {permission_denials?:unknown[]}).permission_denials?.length) throw new Error("Incomplete Claude review. Tool access was denied.");
   const findings: Finding[] = out.findings;
   for (const f of findings) {
     if (!SEVERITIES.includes(f?.severity)) throw new Error("Claude Code returned an unknown severity");

@@ -44,18 +44,16 @@ export function exhausted(error) {
 // select arbitrary secret names or change the provider's API endpoint.
 function slot(spec) {
   const match =
-    /^(claude|codex)(?::(api|oauth|wif)(?::([A-Z][A-Z0-9_]{0,39}))?)?$/.exec(
+    /^(claude|codex|gemini)(?::(api|oauth|wif|gateway)(?::([A-Z][A-Z0-9_]{0,39}))?)?$/.exec(
       spec,
     );
   if (!match) throw new Error("Invalid provider order");
   const [, provider, mode, label] = match;
-  const auth =
-    mode ||
-    process.env[provider === "claude" ? "CLAUDE_AUTH" : "CODEX_AUTH"] ||
-    "api";
+  const auth = mode || process.env[provider.toUpperCase() + "_AUTH"] || "api";
   if (
-    !["api", "wif", "oauth"].includes(auth) ||
-    (provider === "codex" && auth === "oauth" && label)
+    !["api", "wif", "oauth", "gateway"].includes(auth) ||
+    (auth === "gateway" && (provider !== "gemini" || label)) ||
+    (provider !== "claude" && auth === "oauth" && label)
   )
     throw new Error("Invalid provider order");
   const key = (name) => (label ? name + "_" + label : name);
@@ -101,13 +99,26 @@ export async function ordered(order, invoke) {
 
 // OAuth stays with the vendor CLI. No GitHub or other provider credentials in the child.
 async function cli(claude, prompt, key, timeout) {
-  const oauth = claude ? required(key("CLAUDE_CODE_OAUTH_TOKEN")) : undefined;
+  const local =
+    claude &&
+    process.env.APPROVABOT_LOCAL_CLI === "1" &&
+    !process.env.GITHUB_ACTIONS &&
+    !process.env.VERCEL &&
+    key("CLAUDE_CODE_OAUTH_TOKEN") === "CLAUDE_CODE_OAUTH_TOKEN" &&
+    !process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  const oauth =
+    claude && !local ? required(key("CLAUDE_CODE_OAUTH_TOKEN")) : undefined;
   const cwd = await mkdtemp(join(tmpdir(), "approvabot-"));
-  const env = { PATH: process.env.PATH, HOME: claude ? cwd : process.env.HOME };
-  if (claude) env.CLAUDE_CODE_OAUTH_TOKEN = oauth;
-  const bin = claude
-    ? fileURLToPath(new URL("../node_modules/.bin/claude", import.meta.url))
-    : "codex";
+  const env = {
+    PATH: process.env.PATH,
+    HOME: claude && !local ? cwd : process.env.HOME,
+  };
+  if (oauth) env.CLAUDE_CODE_OAUTH_TOKEN = oauth;
+  const bin = local
+    ? "claude"
+    : claude
+      ? fileURLToPath(new URL("../node_modules/.bin/claude", import.meta.url))
+      : "codex";
   const args = claude
     ? [
         "-p",
@@ -138,7 +149,7 @@ async function cli(claude, prompt, key, timeout) {
         (err, stdout, stderr) => {
           if (err || (claude && stdout.includes('"is_error":true'))) {
             if (
-              /credit balance is too low|usage limit reached|rate_limit_error|insufficient_quota|you.ve hit your usage limit/i.test(
+              /credit balance is too low|usage limit reached|you.ve hit your limit|rate_limit_error|insufficient_quota|you.ve hit your usage limit/i.test(
                 stdout + stderr,
               )
             )
@@ -146,7 +157,17 @@ async function cli(claude, prompt, key, timeout) {
             return reject(err || new Error("Claude CLI failed"));
           }
           try {
-            resolve(claude ? JSON.parse(stdout).result : stdout);
+            if (claude) {
+              const report = JSON.parse(stdout);
+              if (
+                report.is_error ||
+                report.permission_denials?.length ||
+                report.subtype !== "success"
+              )
+                return reject(new Error("Incomplete Claude CLI response"));
+              return resolve(report.result);
+            }
+            resolve(stdout);
           } catch (e) {
             reject(e);
           }
@@ -167,8 +188,7 @@ export async function generate(name, prompt, deadline = Date.now() + 150000) {
 
   const { provider, auth, key } = slot(name);
   const claude = provider === "claude";
-  if (auth === "oauth") return cli(claude, prompt, key, timeout);
-  if (!["api", "wif"].includes(auth)) throw new Error("Unknown auth");
+
   const options = {
     maxRetries: 0,
     timeout,
@@ -180,6 +200,11 @@ export async function generate(name, prompt, deadline = Date.now() + 150000) {
           : signal,
       }),
   };
+  if (provider === "gemini") {
+    const { gemini } = await import("./gemini.mjs");
+    return gemini({ auth, key, required, identity, prompt, options });
+  }
+  if (auth === "oauth") return cli(claude, prompt, key, timeout);
   if (claude) {
     const credentials =
       auth === "api"

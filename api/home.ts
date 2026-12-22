@@ -23,10 +23,10 @@ code{background:#f5e7ec;padding:3px;border-radius:5px}footer{flex-wrap:wrap}
 <a class="cta" href="${guide}">Set up Actions</a><a href="https://github.com/apps/${slug}/installations/new">Install the App</a></div>
 <img src="https://avatars.githubusercontent.com/in/6292650?v=4" alt="ApprovaBot cat" width="280" style="height:auto"></header>
 <section><h2>Where should reviews run?</h2>
-<article><h3><a href="${guide}#github-actions">GitHub Actions</a></h3><p>Use your runners and your Claude or OpenAI access. No webhook server needed. Each run uses runner time and model usage.</p></article>
+<article><h3><a href="${guide}#github-actions">GitHub Actions</a></h3><p>Use your runners and your Claude, OpenAI or Gemini access. No webhook server needed. Each run uses runner time and model usage.</p></article>
 <article><h3><a href="${guide}#docker">Your infrastructure</a></h3><p>Run one review per container from CI. Choose the provider order and preview results before posting.</p></article>
 <article><h3><a href="${source}#running-your-own">GitHub App</a></h3><p>Install across repositories. The hosted App receives GitHub events and posts reviews under its own identity.</p></article></section>
-<section><h2>When Claude runs out of credits</h2><p>Set <code>providers: claude,codex</code> in the Action. On a confirmed quota or rate limit, Codex gets the same diff. One review names the provider and commit.</p>
+<section><h2>When a provider runs out of credits</h2><p>Set <code>providers: claude,codex,gemini</code> in the Action. On a confirmed quota or rate limit, the next configured provider gets the same diff. One review names the provider and commit.</p>
 <p>To request a review, comment <code>@approvabot review</code>. Portable reviews are advisory. Your branch rules still decide when a PR can merge.</p></section>
 <footer><a href="${guide}#credentials">Authentication</a><a href="${guide}#costs">Costs</a><a href="${source}/blob/main/docs/roadmap.md">Roadmap</a></footer>
 </main></body></html>`, { headers: { "content-type": "text/html; charset=utf-8" } });

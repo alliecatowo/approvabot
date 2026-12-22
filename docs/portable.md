@@ -63,7 +63,7 @@ Set environment variables on the Action step or runner. The default is API authe
 
 For GitHub WIF add `id-token: write` to permissions and map the provider's settings from repository variables into the step environment. Match the exact audience and restrict the trust policy to your repository and trusted workflow/ref. See [Anthropic federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation) and [OpenAI GitHub federation](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions). Never copy interactive Codex login files into repository secrets. Use API or WIF on ephemeral GitHub runners. The stock container includes Claude Code, not a signed-in Codex CLI.
 
-Both configured providers may receive the diff and review conversation. The second gets them only on rate limits or recognized credit exhaustion. SDK retries are disabled. Invalid credentials, network errors, incomplete patches and malformed reviews stop the run. The prompt limit is 240,000 bytes, with up to 100 threads and 100 comments per owned thread. Reviews skip drafts, closed PRs and forks.
+Both configured providers may receive the diff and review conversation. The second gets them only on rate limits or recognized credit exhaustion. SDK retries are disabled. Invalid credentials, network errors, incomplete patches and malformed reviews stop the run. The per-batch prompt limit is 240,000 bytes, with up to 100 threads and 100 comments per owned thread. Reviews skip drafts, closed PRs and forks.
 
 ## Docker
 
@@ -104,3 +104,30 @@ There are at most 12 distinct slots. An exhausted slot advances immediately. An 
 Set `APPROVABOT_REVIEW_REPOS` to exact comma-separated repository names and `APPROVABOT_REVIEW_ORDER` to e.g. `claude:wif,codex:wif`. Leave `PROVIDERS` unset. The App submits the required check and review with an installation client. Concrete findings block approval. Unlisted repositories retain the Claude sandbox. Set `APPROVABOT_AUTO_MERGE_REPOS` separately to allow the App to request native auto-merge on protected branches with required checks. No user token is used for this path. Existing manual auto-merge requests are left alone. Disable personal merge scripts separately.
 
 While the App is installed, use the Action in manual preview mode to test credentials without sending duplicate reviews.
+
+## Installation defaults
+
+Use `*` for all installed repositories, `owner/*` for one account or a comma-separated list of repositories. Add `!owner/repository` for an exception. Exclusions win. Set these on the App deployment, never in pull request files.
+
+- `APPROVABOT_REVIEW_REPOS=*` selects verified diff reviews.
+- `APPROVABOT_REVIEW_ORDER=claude:wif,codex:wif,gemini:gateway` tries each provider in order after a confirmed quota or rate limit.
+- `APPROVABOT_AUTO_MERGE_REPOS=*,!owner/reviewer` lets the installed App request native auto-merge on eligible repositories except the reviewer itself. Repositories still need squash, auto-merge, a required check and a ruleset that requires fresh approval after pushes.
+
+The App uses its installation client for reviews, replies and native merge requests. Inference credentials never grant GitHub permissions. The person who triggers a review can still appear as the initiating actor. Existing personal merge requests remain owned by the person who queued them.
+
+## OAuth on a trusted workstation
+
+Run `npm run review:local -- https://github.com/owner/repo/pull/123` after signing in with the official Claude, Codex and GitHub CLIs. This command only previews. It tries Claude Code then Codex using their native logins. If the linked project has a Vercel OIDC token it can also try Gemini. Override the order with `PROVIDERS`. This local command never copies personal login files into Actions or a Vercel deployment.
+
+## Gemini
+
+- `gemini:gateway` uses the Vercel project identity for AI Gateway. Default model `google/gemini-2.5-flash-lite`. Supply `GEMINI_MODEL` without the provider prefix to change it.
+- `gemini:api:TEAM` uses `GEMINI_API_KEY_TEAM` with the Gemini generateContent API.
+- `gemini:wif:TEAM` exchanges the runner identity via Google Cloud STS. Set `GEMINI_WIF_PROVIDER_TEAM` to the full identity pool provider audience, `GEMINI_AUDIENCE_TEAM` to its permitted GitHub OIDC audience and `GEMINI_PROJECT_TEAM` to the Vertex AI project. Grant the federated principal only the required inference access.
+- `gemini:oauth` uses Google Application Default Credentials on a trusted machine with `GEMINI_PROJECT`. Run `gcloud auth application-default login` for a local user identity. This is separate from a Gemini CLI session.
+
+## Large changes and incomplete reviews
+
+The diff engine verifies unique file count, additions, deletions and hunk boundaries before inference. Pure renames carry old and new paths. Binary or absent patches block a verdict. Complete text diffs are reviewed in up to 32 batches of 180,000 encoded bytes with up to three workers. A single oversized file, unfinished batch, unverified file count, missing thread decision, truncated generation or denied diff read stops publication. No batch publishes independently. The reviewer can miss interactions across batches. Provider usage grows with the amount of text and number of batches.
+
+An incomplete review is a failed check. It cannot approve, request changes, enable auto-merge or resolve existing findings. A missing patch needs separate inspection or a smaller change. Retrying the same incomplete data cannot prove coverage.

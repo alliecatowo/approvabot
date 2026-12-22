@@ -33,3 +33,11 @@ describe("routeEvent", () => {
     expect(routeEvent("check_suite", { ...repo, action: "rerequested", check_suite: { app: { id: 42 }, pull_requests: [{ number: 5 }] } }, opts)).toMatchObject({ pull: 5 });
   });
 });
+
+import {selected} from "../src/policy.js";
+it("applies installation defaults and respects explicit exclusions",()=>{
+ expect(selected("*","o","r")).toBe(true);
+ expect(selected("O/*, !o/private","o","r")).toBe(true);
+ expect(selected("*, !o/private","O","Private")).toBe(false);
+ expect(selected(undefined,"o","r")).toBe(false);
+});

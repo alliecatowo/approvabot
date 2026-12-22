@@ -185,7 +185,7 @@ it("submits a single installation approval after the primary exhausts its credit
   vi.stubEnv("ANTHROPIC_API_KEY","dummy")
   vi.stubEnv("OPENAI_API_KEY","dummy")
   vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(Response.json({error:{message:"Credit balance is too low"}},{status:400}))
-    .mockResolvedValueOnce(Response.json({object:"response",status:"completed",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify({summary:"ok",findings:[],decisions:[]})}]}]})))
+    .mockResolvedValueOnce(Response.json({object:"response",status:"completed",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify({complete:true,reviewedFiles:1,summary:"ok",findings:[],decisions:[]})}]}]})))
   try {
     expect(await run()).toMatchObject({status:"reviewed"})
     expect(rest.pulls.createReview).toHaveBeenCalledOnce()

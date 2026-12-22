@@ -9,7 +9,13 @@ const file = {
   additions: 1,
   deletions: 1,
 };
-const result = { summary: "OK", findings: [], decisions: [] };
+const result = {
+  complete: true,
+  reviewedFiles: 1,
+  summary: "OK",
+  findings: [],
+  decisions: [],
+};
 function fixture() {
   const pr = {
     state: "open",
@@ -301,6 +307,8 @@ it("rejects a superseded source check before inference", async () => {
 it("keeps distinct defects on one line even with an existing thread", () => {
   const a = { path: "f", line: 1, body: "one" };
   const input = JSON.stringify({
+    complete: true,
+    reviewedFiles: 1,
     summary: "issues",
     findings: [a, a, { ...a, body: "two" }],
     decisions: [{ id: "T", fixed: false, reason: "still open" }],
@@ -312,14 +320,12 @@ it("keeps distinct defects on one line even with an existing thread", () => {
 
 it("rejects parseable truncated Claude output and expired attempts", async () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "dummy");
-  const send = vi
-    .fn()
-    .mockResolvedValueOnce(
-      Response.json({
-        stop_reason: "max_tokens",
-        content: [{ type: "text", text: JSON.stringify(result) }],
-      }),
-    );
+  const send = vi.fn().mockResolvedValueOnce(
+    Response.json({
+      stop_reason: "max_tokens",
+      content: [{ type: "text", text: JSON.stringify(result) }],
+    }),
+  );
   vi.stubGlobal("fetch", send);
   try {
     await expect(generate("claude", "test")).rejects.toThrow(
