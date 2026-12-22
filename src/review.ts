@@ -1,3 +1,4 @@
+import { publishPartial } from "./partial.js";
 import { partialReport, assess,review as advisoryReview } from "../portable/review.mjs";
 import type { ReviewResult } from "./sandbox.js";
 import type { App } from "octokit";
@@ -101,6 +102,33 @@ export async function runReview(req: ReviewRequest) {
     // outcomes must never replace a blocking verdict on the same commit.
     await octokit.rest.checks.update({owner,repo,check_run_id:Number(check.id),name:CHECK_NAME,status:"in_progress"});
     promoted = true;
+    const source = {owner,repo,pull,slug,head:headSha,base:pr.base.sha,ref:pr.base.ref};
+    const reportIncomplete = async (report: {title:string;summary:string}) => {
+      let publication: string;
+      try {
+        publication = await publishPartial(octokit,source,report,Number(check.id));
+      } catch (err) {
+        publication = "failed";
+        log("partial publication failed",{status:(err as {status?:number}).status});
+      }
+      await complete("failure", publication === "failed" ? "Partial review failed to post" : report.title, report.summary);
+      return {status:"incomplete" as const,publication};
+    };
+    // A retried push can recover a report whose check completed before publication.
+    // Explicit review requests still run a fresh assessment.
+    if (req.order && req.trigger === "pull_request.synchronize") {
+      const runs = await octokit.paginate(octokit.rest.checks.listForRef, {
+        owner,repo,ref:headSha,check_name:CHECK_NAME,filter:"all",per_page:100
+      });
+      const prior = runs.filter(r => r.app?.slug === slug && r.external_id === scope &&
+        r.status === "completed" && Number(r.id)<Number(check.id))
+        .sort((a,b)=>Number(b.id)-Number(a.id))[0];
+      if (prior?.conclusion === "failure" && prior.output.title?.startsWith("Incomplete review · ") &&
+          prior.output.summary?.startsWith("Incomplete diff for ") && !prior.output.summary.includes("Failed batches:")) {
+        const report = {title:prior.output.title,summary:prior.output.summary};
+        return await reportIncomplete(report);
+      }
+    }
     const files = await octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: pull, per_page: 100 });
     const bodyBlock = await dismissStaleApprovals(octokit, owner, repo, pull, slug, log);
     let result: ReviewResult;
@@ -114,8 +142,7 @@ export async function runReview(req: ReviewRequest) {
           .catch(()=>log("could not report batch progress"));
       });
       if (partial) {
-        await complete("failure",partial.title,partial.summary);
-        return {status:"incomplete" as const};
+        return await reportIncomplete(partial);
       }
       const assessment = await assess(octokit, {owner,repo,pull_number:pull},pr,
         patches, open,req.order,undefined,req.deadlineMs-30000);

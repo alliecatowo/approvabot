@@ -136,6 +136,6 @@ An incomplete review is a failed check. It cannot approve, request changes, enab
 
 The hosted App elects one reviewer per comparison. Waiting deliveries use **ApprovaBot queue**. Require **ApprovaBot** from the installed App in the branch ruleset. Only the elected reviewer promotes its check to that name. It answers pending maintainer replies together.
 
-When GitHub omits patches, the hosted reviewer can inspect available batches and report potential findings in a failed check. The report lists skipped paths and never authorizes a merge or resolves a thread. This can consume provider quota even when a full review is impossible.
+When GitHub omits patches, the hosted reviewer can inspect available batches and post potential findings as a non-voting review in the PR conversation and in the failed check. Repeated deliveries for the same comparison do not post another copy. The report lists skipped paths and never authorizes a merge or resolves a thread. This can consume provider quota even when a full review is impossible.
 
 Set `APPROVABOT_APP_ONLY_OWNER` to a personal account login to cancel owner-initiated auto-merge requests in that account's eligible same-repository PRs where App auto-merge is enabled. This includes requests made manually. Cancellation is asynchronous and cannot prevent a merge that has already completed. Other maintainers' requests are left alone.
