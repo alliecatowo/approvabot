@@ -30,7 +30,7 @@ export function routeEvent(event: string, payload: Payload, opts: { appId: numbe
 
   switch (event) {
     case "pull_request": {
-      if (!PR_ACTIONS.has(payload.action)) return null;
+      if (!PR_ACTIONS.has(payload.action) && !(payload.action === "edited" && payload.changes?.base)) return null;
       const pr = payload.pull_request;
       if (pr.head?.repo?.full_name !== pr.base?.repo?.full_name) return null; // forks: not yet
       if (pr.draft) return null;

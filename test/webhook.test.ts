@@ -41,3 +41,8 @@ it("applies installation defaults and respects explicit exclusions",()=>{
  expect(selected("*, !o/private","O","Private")).toBe(false);
  expect(selected(undefined,"o","r")).toBe(false);
 });
+it("rechecks base changes but ignores ordinary edits",()=>{
+ const edit={...repo,action:"edited",pull_request:pr()};
+ expect(routeEvent("pull_request",edit,opts)).toBeNull();
+ expect(routeEvent("pull_request",{...edit,changes:{base:{ref:{from:"dev"}}}},opts)).toMatchObject({pull:5});
+});

@@ -11,6 +11,8 @@ import { reviewInSandbox, type Finding } from "./sandbox.js";
 export const CHECK_NAME = "ApprovaBot";
 type Octokit = import("octokit").Octokit;
 /** An in-progress check run older than this belongs to a run that died; it no longer holds the commit. */
+const baseStamp = (base: { ref: string; sha: string }) =>
+  `<!-- approvabot:base:${Buffer.from(base.ref).toString("base64url")}:${base.sha} -->`;
 const BODY_BLOCK = "<!-- approvabot:body-block -->";
 const STALE_RUN_MS = 15 * 60 * 1000;
 
@@ -41,7 +43,7 @@ export async function runReview(req: ReviewRequest) {
   const headSha = pr.head.sha;
 
   if (req.replyTo && !req.advisoryOrder && !(await openBotThreads(octokit, owner, repo, pull, slug)).some(t=>t.commentId===req.replyTo)) return {status:"skipped" as const};
-  const scope = [owner, repo, pull, headSha, pr.base.sha].join(":");
+  const scope = [owner, repo, pull, headSha, pr.base.sha, pr.base.ref].join(":");
   const { data: check } = await octokit.rest.checks.create({
     owner, repo, name: CHECK_NAME, external_id: scope, head_sha: headSha, status: "in_progress",
     output: { title: "Reviewing…", summary: `ApprovaBot is reviewing this pull request (triggered by ${req.trigger}).` },
@@ -156,7 +158,7 @@ export async function runReview(req: ReviewRequest) {
       : cleanBody(stats)).replace("Review by Claude Code.",`Review by ${provider}.`);
     const markedBody = (outside: Finding[]) => bodyFor(outside) +
       (outside.some(f => f.severity === "important") ? "\n\n" + BODY_BLOCK : "");
-    const body = markedBody(inBody);
+    const body = markedBody(inBody) + (event === "APPROVE" ? "\n\n" + baseStamp(pr.base) : "");
     const comments = inline.map((f) => ({ path: f.path, line: f.line, side: f.side ?? "RIGHT" as const, body: commentBody(f) }));
     const is422 = (err: unknown) => (err as { status?: number }).status === 422;
     const target = { owner, repo, nodeId: latest.node_id, baseRef: latest.base.ref, headSha };
@@ -174,7 +176,7 @@ export async function runReview(req: ReviewRequest) {
         // GitHub rejects the whole review if it can't place one comment, so retry with every finding
         // in the body. The verdict stands: only nits and pre-existing bugs can be in an approval.
         if (!is422(err) || !comments.length) throw err;
-        await octokit.rest.pulls.createReview({ ...base, body: markedBody(findings) });
+        await octokit.rest.pulls.createReview({ ...base, body: markedBody(findings) + (event === "APPROVE" ? "\n\n" + baseStamp(pr.base) : "") });
       });
     } catch (err) {
       if (armed) await disableAutoMerge(octokit, latest.node_id, log);
@@ -296,9 +298,9 @@ async function dismissStaleApprovals(octokit: Octokit, owner: string, repo: stri
     // REST names the bot "<slug>[bot]"; GraphQL uses the bare slug.
     if (r.user?.login !== `${slug}[bot]` || r.state !== "APPROVED") continue;
     const { data: current } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });
-    if (r.commit_id === current.head.sha) continue;
+    if (r.commit_id === current.head.sha && r.body?.trimEnd().endsWith(baseStamp(current.base))) continue;
     await octokit.rest.pulls
-      .dismissReview({ owner, repo, pull_number: pull, review_id: Number(r.id), message: "New commits were pushed; ApprovaBot is reviewing them again.", event: "DISMISS" })
+      .dismissReview({ owner, repo, pull_number: pull, review_id: Number(r.id), message: "The comparison changed or could not be verified; ApprovaBot is reviewing them again.", event: "DISMISS" })
       .catch(async (err: unknown) => {
         log("rechecking stale approval", { review:r.id,status:(err as {status?:number}).status });
         const {data:live}=await octokit.rest.pulls.getReview({owner,repo,pull_number:pull,review_id:Number(r.id)});

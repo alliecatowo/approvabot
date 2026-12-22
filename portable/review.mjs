@@ -77,7 +77,9 @@ export function plan(output, files, threads, head, candidates = []) {
       decisions.push({
         thread: t,
         resolve: Boolean(verified),
-        message: clean(decision.reason),
+        message: decision.fixed && !verified
+          ? "I could not verify the fix from the changed lines. This thread remains open."
+          : clean(decision.reason),
         evidence: decision.evidence,
       });
   }

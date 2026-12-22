@@ -17,7 +17,7 @@ function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = 
     head: { sha: "head000", repo: { full_name: "o/r" } }, base: { sha: "base000", ref: "main", repo: { full_name: "o/r" } },
   };
   const freshApproval = { type:"pull_request", parameters:{required_approving_review_count:1,dismiss_stale_reviews_on_push:true}};
-  const rules = merge.rules ?? [freshApproval,{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }];
+  const rules = merge.rules ?? [freshApproval,{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }, {context:"ApprovaBot",integration_id:42}] } }];
   const rest = {
     pulls: {
       get: vi.fn(async () => ({ data: pr })),
@@ -49,6 +49,7 @@ function fake(reviews: unknown[] = [], slug = "approvabot", merge: MergeSetup = 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("GITHUB_APP_ID","42");
   found([]);
 });
 
@@ -101,12 +102,13 @@ describe("runReview", () => {
     const review = (id: number, login: string, commit_id: string, state = "APPROVED") => ({ id, user: { login }, commit_id, state });
     const { rest, run } = fake([
       review(1, "approvabot[bot]", "old0000"),
-      review(2, "approvabot[bot]", "head000"),
+      {...review(2, "approvabot[bot]", "head000"),body:"<!-- approvabot:base:bWFpbg:base000 -->"},
+      {...review(5, "approvabot[bot]", "head000"),body:"<!-- approvabot:base:ZGV2:base000 -->"},
       review(3, "someone", "old0000"),
       review(4, "approvabot[bot]", "old0000", "CHANGES_REQUESTED"),
     ]);
     await run();
-    expect(new Set(rest.pulls.dismissReview.mock.calls.map((c) => c[0].review_id))).toEqual(new Set([1]));
+    expect(new Set(rest.pulls.dismissReview.mock.calls.map((c) => c[0].review_id))).toEqual(new Set([1,5]));
   });
 });
 
@@ -202,8 +204,15 @@ it("keeps body-only blocking findings active after an inline rejection",async()=
  const body=first.rest.pulls.createReview.mock.calls[1]![0].body;
  const next=fake([{id:123,user:{login:"approvabot[bot]"},state:"CHANGES_REQUESTED",body}]);
  found([]);
- await next.run().catch(()=>{});
+ expect((await next.run()).status).toBe("errored");
  expect(next.rest.pulls.createReview).not.toHaveBeenCalled();
  expect(next.mutations()).toEqual([]);
  expect(JSON.stringify(next.rest.checks.update.mock.calls)).toContain("dismiss review 123");
+});
+it("requires this installation's check before queueing a merge",async()=>{
+ vi.stubEnv("GITHUB_APP_ID","43");
+ const {run,mutations}=fake();
+ found([]);
+ expect((await run()).status).toBe("reviewed");
+ expect(mutations()).toEqual([]);
 });

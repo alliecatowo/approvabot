@@ -111,7 +111,7 @@ Use `*` for all installed repositories, `owner/*` for one account or a comma-sep
 
 - `APPROVABOT_REVIEW_REPOS=*` selects verified diff reviews.
 - `APPROVABOT_REVIEW_ORDER=claude:wif,codex:wif,gemini:gateway` tries each provider in order after a confirmed quota or rate limit.
-- `APPROVABOT_AUTO_MERGE_REPOS=*,!owner/reviewer` lets the installed App request native auto-merge on eligible repositories except the reviewer itself. Repositories still need squash, auto-merge, a required check and a ruleset that requires fresh approval after pushes.
+- `APPROVABOT_AUTO_MERGE_REPOS=*,!owner/reviewer` lets the installed App request native auto-merge on eligible repositories except the reviewer itself. Repositories still need squash, auto-merge, a ruleset requiring the ApprovaBot check from this App and a ruleset that requires fresh approval after pushes.
 
 The App uses its installation client for reviews, replies and native merge requests. Inference credentials never grant GitHub permissions. The person who triggers a review can still appear as the initiating actor. Existing personal merge requests remain owned by the person who queued them.
 

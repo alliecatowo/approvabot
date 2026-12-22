@@ -57,6 +57,14 @@ export async function enableAutoMerge(octokit: Octokit, t: MergeTarget, log: Log
       log("auto-merge skipped", { reason: `${t.baseRef} requires no status checks` });
       return false;
     }
+    // A replacement human approval cannot substitute for this App's check.
+    const required = rules.some(rule => rule.type === "required_status_checks" &&
+      rule.parameters?.required_status_checks?.some((check: {context?:string;integration_id?:number}) =>
+        check.context === "ApprovaBot" && check.integration_id === Number(process.env.GITHUB_APP_ID)));
+    if (!required) {
+      log("auto-merge skipped", {reason:"Branch does not require this App's ApprovaBot check"});
+      return false;
+    }
     // expectedHeadOid guards only the enable operation. GitHub must invalidate
     // approval on every subsequent code push while the merge remains queued.
     const freshApproval = (rules as BranchRule[]).some(rule =>
