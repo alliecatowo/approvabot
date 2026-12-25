@@ -7,6 +7,8 @@ export interface ReviewJob {
   trigger: string;
   /** Comment to acknowledge with a 👀 reaction. */
   commentId?: number;
+  replyTo?: number;
+  summaries?: "pull" | "stack";
 }
 
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -29,16 +31,30 @@ export function routeEvent(event: string, payload: Payload, opts: { appId: numbe
 
   switch (event) {
     case "pull_request": {
-      if (!PR_ACTIONS.has(payload.action)) return null;
+      if (payload.action === "auto_merge_enabled") {
+        const actor = payload.pull_request?.auto_merge?.enabled_by?.login ?? payload.sender?.login;
+        if (!actor || actor !== owner || actor !== process.env.APPROVABOT_APP_ONLY_OWNER) return null;
+        return {...base, pull:payload.pull_request.number, trigger:"personal auto-merge"};
+      }
+      if (!PR_ACTIONS.has(payload.action) && !(payload.action === "edited" && payload.changes?.base)) return null;
       const pr = payload.pull_request;
       if (pr.head?.repo?.full_name !== pr.base?.repo?.full_name) return null; // forks: not yet
       if (pr.draft) return null;
       return { ...base, pull: pr.number, trigger: `pull_request.${payload.action}` };
     }
+    case "pull_request_review_comment": {
+      const c = payload.comment;
+      if (payload.action !== "created" || !c?.in_reply_to_id || c.user?.type === "Bot" || !TRUSTED.has(c.author_association)) return null;
+      return { ...base, pull: payload.pull_request.number, trigger: "review reply", replyTo: c.in_reply_to_id };
+    }
     case "issue_comment": {
       if (payload.action !== "created" || !payload.issue?.pull_request) return null;
       const c = payload.comment;
       if (c.user?.type === "Bot" || !TRUSTED.has(c.author_association)) return null;
+      const maintenance = /^@([a-z0-9-]+)\s+refresh summaries( stack)?$/i.exec(c.body?.trim() ?? "");
+      if (maintenance && ["approvabot", opts.slug.toLowerCase()].includes(maintenance[1].toLowerCase())) {
+        return { ...base, pull: payload.issue.number, trigger:"refresh summaries", commentId:c.id, summaries:maintenance[2] ? "stack" : "pull" };
+      }
       if (!mentionPattern(opts.slug).test(c.body ?? "")) return null;
       return { ...base, pull: payload.issue.number, trigger: `@${opts.slug} review by ${c.user.login}`, commentId: c.id };
     }

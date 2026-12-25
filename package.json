@@ -11,14 +11,20 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "setup": "node scripts/setup.mjs"
+    "setup": "node scripts/setup.mjs",
+    "review:local": "node --env-file-if-exists=.env.local scripts/local-review.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/claude-code": "^2.1.354",
     "@anthropic-ai/sdk": "^1.23.0",
     "@octokit/webhooks-methods": "^6.0.0",
+    "@vercel/blob": "^3.0.1",
     "@vercel/functions": "^4.0.5",
+    "@vercel/queue": "^0.12.1",
     "@vercel/sandbox": "^5.4.1",
-    "octokit": "^5.0.7"
+    "google-auth-library": "^11.4.1",
+    "octokit": "^5.0.7",
+    "openai": "^7.80.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
