@@ -122,7 +122,7 @@ export async function runReview(req: ReviewRequest) {
       trunk:stack.trunk,current:pull,
       dependencies:stack.layers.slice(0,stack.index).map(l=>({pull:l.number,title:l.title,head:l.headRefOid}))
     }:undefined;
-    const conversation=createHash("sha256").update(JSON.stringify(["verification-v1",open,stackKey(stack),config,stackContext,pr.title,pr.body])).digest("hex");
+    const conversation=createHash("sha256").update(JSON.stringify(["verification-v2",open,stackKey(stack),config,stackContext,pr.title,pr.body])).digest("hex");
     const refreshed=req.resume && conversation!==req.resume.conversation;
     if(refreshed) log("Restarting the review with current stack and discussion");
     let native=req.resume?.native ?? false;
@@ -221,7 +221,8 @@ export async function runReview(req: ReviewRequest) {
     const blocking = findings.filter((f) => f.severity === "important").length + persisting.filter((c) => c.important).length;
 
     const anchors = new Map(files.map((f) => [f.filename, parsePatch(f.patch)]));
-    const inline = findings.filter((f) => anchors.get(f.path)?.[f.side === "LEFT" ? "left" : "right"].has(f.line));
+    // Optional feedback must not create a required conversation.
+    const inline = findings.filter((f) => f.severity === "important" && anchors.get(f.path)?.[f.side === "LEFT" ? "left" : "right"].has(f.line));
     const inBody = findings.filter((f) => !inline.includes(f));
 
     const { data: latest } = await octokit.rest.pulls.get({ owner, repo, pull_number: pull });

@@ -11,6 +11,7 @@ interface Conclusion {
   reason: string;
 }
 interface Memory {
+  hunks?: Record<string, string[]>;
   hashes: Record<string, string>;
   history: Conclusion[];
   head: string;
@@ -102,6 +103,31 @@ export function relatedCode(files: FileChange[], path: string, claim: string) {
   return [...hits.values()].sort((a, b) => b.score - a.score).slice(0, 4);
 }
 
+// Ignore hunk coordinates so edits above a reviewed change don't reopen it.
+// Keep only hashes between reviews. A changed hunk can introduce new behavior
+// even when the line being commented on was already present.
+export function reviewDelta(files: FileChange[], memory?: Pick<Memory, "hashes" | "hunks">) {
+  const hashes = Object.fromEntries(files.map(f => [f.filename, fingerprint(f)]));
+  const same = new Set(files.filter(f => memory?.hashes[f.filename] === hashes[f.filename]).map(f => f.filename));
+  const hunks: Record<string, string[]> = Object.create(null);
+  const fresh = new Map<string, string[]>();
+  for (const f of files) {
+    const prior = memory?.hunks?.[f.filename];
+    const previous = new Set(Array.isArray(prior) ? prior : []);
+    const changes: string[] = [];
+    hunks[f.filename] = (f.patch ?? "").split(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/m)
+      .slice(1).map(hunk => {
+        const key = fingerprint(hunk.replace(/\n$/, ""));
+        if (!same.has(f.filename) && !previous.has(key))
+          for (const line of hunk.split("\n")) if (/^[+-]/.test(line)) changes.push(line.slice(1));
+        return key;
+      });
+    if (!f.patch && !same.has(f.filename)) changes.push(JSON.stringify(f));
+    fresh.set(f.filename, changes);
+  }
+  return { hashes, hunks, same, fresh };
+}
+
 export async function buildContext(
   client: Octokit,
   owner: string,
@@ -126,14 +152,7 @@ export async function buildContext(
     prior?.statusCode === 200
       ? ((await new Response(prior.stream).json()) as Memory)
       : undefined;
-  const hashes = Object.fromEntries(
-    files.map((f) => [f.filename, fingerprint(f)]),
-  );
-  const same = new Set(
-    files
-      .filter((f) => memory?.hashes[f.filename] === hashes[f.filename])
-      .map((f) => f.filename),
-  );
+  const { hashes, hunks, same, fresh } = reviewDelta(files, memory);
   const history = (memory?.history ?? []).filter((h) => same.has(h.path));
   const config = repositoryContext(owner, repo);
   const upstream = config.upstream;
@@ -210,6 +229,7 @@ export async function buildContext(
   };
   return {
     same,
+    fresh,
     project,
     // No ancestor assumption after a force push. Read the exact old blob.
     original: (path: string, sha: string) =>
@@ -292,6 +312,7 @@ export async function buildContext(
         head,
         base,
         hashes,
+        hunks,
         history: [
           ...new Map(
             [...history, ...entries].map((h) => [h.path + "\n" + h.title, h]),

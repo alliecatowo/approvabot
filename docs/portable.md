@@ -101,7 +101,7 @@ There are at most 12 distinct slots. An exhausted slot advances immediately. An 
 
 ## Counting reviews with the installed App
 
-Set `APPROVABOT_REVIEW_REPOS` to exact comma-separated repository names and `APPROVABOT_REVIEW_ORDER` to e.g. `claude:wif,codex:wif`. Leave `PROVIDERS` unset. The App submits the required check and review with an installation client. Concrete findings block approval. Unlisted repositories retain the Claude sandbox. Set `APPROVABOT_AUTO_MERGE_REPOS` separately to allow the App to request native auto-merge on protected branches with required checks. No user token is used for this path. Existing manual auto-merge requests are left alone. Disable personal merge scripts separately.
+Set `APPROVABOT_REVIEW_REPOS` to exact comma-separated repository names and `APPROVABOT_REVIEW_ORDER` to e.g. `claude:wif,codex:wif`. Leave `PROVIDERS` unset. The App submits the required check and review with an installation client. Only [material regressions with change evidence](stacks.md#verifying-findings-and-handling-follow-ups) and outstanding blockers prevent approval after a complete review. Unlisted repositories retain the Claude sandbox. Set `APPROVABOT_AUTO_MERGE_REPOS` separately to allow the App to request native auto-merge on protected branches with required checks. No user token is used for this path. Existing manual auto-merge requests are left alone. Disable personal merge scripts separately.
 
 While the App is installed, use the Action in manual preview mode to test credentials without sending duplicate reviews.
 

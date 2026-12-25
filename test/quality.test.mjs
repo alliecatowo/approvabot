@@ -19,7 +19,7 @@ const row = {
   action: "block",
 };
 const decide = (item, opts) =>
-  adjudicate([item], [{ ...row, ...opts }], sources);
+  adjudicate([item], [{ ...row, ...opts }], sources, new Map([["x.rs", ["return value;"]]]));
 it("checks every id once and never accepts a made-up fix", () => {
   expect(() => adjudicate([{ thread }], [], sources)).toThrow();
   expect(() =>
@@ -288,4 +288,43 @@ it("does not let earlier documentation mentions crowd out a call site", async ()
     "No startup call to `transport::install` for `SessionContext::stream` and `StreamResponse`.",
   );
   expect(hits[0].path).toBe("init.rs");
+});
+
+it("keeps rediscoveries advisory even when another hunk moved or changed", async () => {
+  const { reviewDelta } = await import("../src/context.ts");
+  const file = (line, value) => ({
+    filename: "x.rs", additions: 2, deletions: 0,
+    patch: `@@ -1,0 +1 @@\n+let num = ${value};\n@@ -20,0 +${line} @@\n+return value;`,
+  });
+  const before = reviewDelta([file(21, 1)]);
+  const after = reviewDelta([file(22, 2)], before);
+  expect(after.fresh.get("x.rs")).toEqual(["let num = 2;"]);
+  const check = (fresh) => adjudicate([{ comment }], [row], sources, fresh);
+  expect(check(before.fresh).comments[0].severity).toBe("important");
+  expect(check(after.fresh).comments[0].severity).toBe("recommendation");
+  expect(check(after.fresh).history[0].action).toBe("recommend");
+  expect(decide({ comment }, { quote: "invented" }).comments[0].severity).toBe("recommendation");
+  expect(decide({ comment, unchanged: true }, { dependencyChanged: true }).comments[0].severity).toBe("recommendation");
+  expect(adjudicate([{ thread }], [row], sources, after.fresh).decisions[0].withdraw).toBeFalsy();
+});
+
+it("allows a newly broken interaction only with evidence in the changed dependency", async () => {
+  const { reviewDelta } = await import("../src/context.ts");
+  const { fresh } = reviewDelta([{ filename: "caller.rs", additions: 0, deletions: 1,
+    patch: "@@ -1 +0,0 @@\n-validate(input);" }]);
+  const check = (dependencyChanged) => adjudicate(
+    [{ comment, unchanged: true }],
+    [{ ...row, path: "caller.rs", quote: "validate(input);", dependencyChanged }],
+    [{ path: "caller.rs", text: "-validate(input);" }], fresh,
+  ).comments[0].severity;
+  expect(check(true)).toBe("important");
+  expect(check(false)).toBe("recommendation");
+});
+
+it("accepts a full short changed line but not an incidental substring", () => {
+  const check = quote => adjudicate([{ comment }], [{ ...row, quote }],
+    [{ path: "x.rs", text: "+false" }], new Map([["x.rs", ["false"]]]),
+  ).comments[0].severity;
+  expect(check("false")).toBe("important");
+  expect(check("fal")).toBe("recommendation");
 });

@@ -71,13 +71,24 @@ describe("runReview", () => {
     }));
   });
 
+  it("approves with optional feedback without opening required conversations", async () => {
+    const { rest, run } = fake();
+    found([nit, { ...nit, severity: "recommendation", title: "Add coverage" }]);
+    await run();
+    const review = rest.pulls.createReview.mock.calls[0]![0];
+    expect(review).toMatchObject({event:"APPROVE", comments:[]});
+    expect(review.body).toContain("Optional feedback (2)");
+    expect(review.body).toContain("Add coverage");
+    expect(review.body).toContain("no blockers");
+  });
+
   it("retries a 422 with the inline findings in the body, keeping the verdict", async () => {
     const { rest, run } = fake();
-    found([nit]);
+    found([{...nit, severity:"important"}]);
     rest.pulls.createReview.mockRejectedValueOnce(http(422, "Line could not be resolved"));
     expect((await run()).status).toBe("reviewed");
     const retry = rest.pulls.createReview.mock.calls[1]![0];
-    expect(retry.event).toBe("APPROVE");
+    expect(retry.event).toBe("REQUEST_CHANGES");
     expect(retry.comments).toBeUndefined();
     expect(retry.body).toContain("`a.ts:1` — Typo");
   });

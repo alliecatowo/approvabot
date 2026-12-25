@@ -179,6 +179,7 @@ async function must(sandbox: Sandbox, cmd: string, args: string[]) {
 
 export function restatePrompt(openComments: string[]): string {
   const lines = [
+    "Reserve important for high-confidence regressions caused by this change with a reachable trigger and substantial harm. Give the smallest sufficient fix. Classify optional improvements, test gaps and minor discrepancies as nit.",
     "Restate the review you just gave as structured output. Include each finding as reported, with no new ones. If you reported none, return an empty findings list.",
   ];
   if (openComments.length) {

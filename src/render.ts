@@ -28,8 +28,8 @@ export const isImportant = (body: string) => body.startsWith(`**${LABEL.importan
 
 export const titleOf = (body: string) => /^\*\*[^*]+\*\* — (.+)$/m.exec(body)?.[1]?.trim() ?? null;
 
-export function header(stats: Stats, issues: number): string {
-  const what = issues === 0 ? "no new issues" : `${issues} issue${issues === 1 ? "" : "s"}`;
+export function header(stats: Stats, issues: number, noun = "issue"): string {
+  const what = issues === 0 ? (noun === "blocker" ? "no blockers" : "no new issues") : `${issues} ${noun}${issues === 1 ? "" : "s"}`;
   return `**ApprovaBot** · ${what} · reviewed ${stats.files} file${stats.files === 1 ? "" : "s"} (+${stats.additions}/−${stats.deletions}) at \`${stats.headSha.slice(0, 7)}\``;
 }
 
@@ -47,7 +47,17 @@ export function earlierBlockers(rows: string[]): string {
 }
 
 export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Finding[], stats: Stats, stillOpen: Array<{ path: string; line: number | string; title: string; commentId?:number }> = []): string {
-  const lines = [header(stats, findings.length + stillOpen.length), "", result.summary.trim()];
+  const blockers = findings.filter(f => f.severity === "important");
+  const count = blockers.length + stillOpen.length;
+  const lines = [
+    header(stats, count, "blocker"),
+    "", result.summary.trim()
+  ];
+  const inline = blockers.filter(f => !inBody.includes(f));
+  if (inline.length) {
+    lines.push("", "**Fix before merge**", "");
+    for (const f of inline) lines.push(`- \`${f.path}:${f.line}\` — ${f.title}`);
+  }
   if (stillOpen.length) {
     const rows: string[] = [];
     for (const f of stillOpen) {
@@ -56,9 +66,24 @@ export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Fi
     }
     lines.push("", earlierBlockers(rows));
   }
-  if (inBody.length) {
-    lines.push("");
-    for (const f of inBody) lines.push(`- **${LABEL[f.severity] ?? f.severity}** \`${f.path}:${f.line}\` — ${f.title}: ${f.body.trim().replace(/\n+/g, " ")}`);
+  const notes = inBody.filter(f => f.severity !== "important");
+  const row = (f: Finding) => {
+    const text = f.body.trim().replace(/\n+/g, " ");
+    const detail = text.startsWith(f.title) ? text : f.title + ": " + text;
+    return `- **${LABEL[f.severity]}** \`${f.path}:${f.line}\` — ${detail}`;
+  };
+  for (const f of inBody) if (f.severity === "important") lines.push("", row(f));
+  if (notes.length) {
+    lines.push("", "<details>", `<summary>Optional feedback (${notes.length}) · no action required for approval</summary>`, "");
+    for (const [i, f] of notes.entries()) {
+      const line = row(f);
+      if (lines.join("\n").length + line.length > 60000) {
+        lines.push(`${notes.length - i} additional notes omitted for length.`);
+        break;
+      }
+      lines.push(line);
+    }
+    lines.push("", "</details>");
   }
   lines.push("", FOOTER);
   return lines.join("\n");
