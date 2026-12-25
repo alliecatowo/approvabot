@@ -1,7 +1,7 @@
 import type { Finding, ReviewResult } from "./sandbox.js";
 
-const LABEL = { recommendation:"🟡 Recommendation",info:"🔵 Information", important: "🔴 Important", "pre-existing": "🟣 Pre-existing", nit: "🟡 Nit" } as const;
-const ORDER = { recommendation:1,info:3, important: 0, "pre-existing": 1, nit: 2 } as const;
+const LABEL = { bug:"🟠 Nonblocking bug", recommendation:"🟡 Recommendation",info:"🔵 Information", important: "🔴 Important", "pre-existing": "🟣 Pre-existing", nit: "🟡 Nit" } as const;
+const ORDER = { bug:1, recommendation:1,info:3, important: 0, "pre-existing": 1, nit: 2 } as const;
 const FOOTER = "<sub>Review by Claude Code. ApprovaBot approves when it finds nothing important and requests changes otherwise; every push is reviewed again. Comment `@approvabot review` to re-run.</sub>";
 
 export interface Stats {
@@ -66,23 +66,33 @@ export function reviewBody(result: ReviewResult, findings: Finding[], inBody: Fi
     }
     lines.push("", earlierBlockers(rows));
   }
-  const notes = inBody.filter(f => f.severity !== "important");
+  const notes = inBody.filter(f => f.severity !== "important" && f.severity !== "bug");
   const row = (f: Finding) => {
     const text = f.body.trim().replace(/\n+/g, " ");
     const detail = text.startsWith(f.title) ? text : f.title + ": " + text;
     return `- **${LABEL[f.severity]}** \`${f.path}:${f.line}\` — ${detail}`;
   };
   for (const f of inBody) if (f.severity === "important") lines.push("", row(f));
-  if (notes.length) {
-    lines.push("", "<details>", `<summary>Optional feedback (${notes.length}) · no action required for approval</summary>`, "");
-    for (const [i, f] of notes.entries()) {
+  const bugs = inBody.filter(f => f.severity === "bug");
+  const appendFeedback = (items: Finding[]) => {
+    let remaining = 60000 - lines.join("\n").length;
+    for (const [i, f] of items.entries()) {
       const line = row(f);
-      if (lines.join("\n").length + line.length > 60000) {
-        lines.push(`${notes.length - i} additional notes omitted for length.`);
+      remaining -= line.length + 1;
+      if (remaining < 0) {
+        lines.push(`${items.length - i} additional notes omitted for length.`);
         break;
       }
       lines.push(line);
     }
+  };
+  if (bugs.length) {
+    lines.push("", "**Bugs to follow up after merge**", "");
+    appendFeedback(bugs);
+  }
+  if (notes.length) {
+    lines.push("", "<details>", `<summary>Optional feedback (${notes.length}) · no action required for approval</summary>`, "");
+    appendFeedback(notes);
     lines.push("", "</details>");
   }
   lines.push("", FOOTER);

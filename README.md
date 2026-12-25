@@ -8,7 +8,7 @@ Run advisory pull request reviews with Claude, Codex or Gemini. The [portable re
 
 ## Default hosted App
 
-ApprovaBot posts blockers inline and groups optional feedback in the review summary. The [mixed reviewer](docs/stacks.md#verifying-findings-and-handling-follow-ups) checks the full diff on every push and requires fresh change evidence for new blockers. The hosted mixed engine reviews [large comparisons in resumable batches](docs/portable.md#large-changes) and supports [stacked PRs](docs/stacks.md). Each layer receives a separate verdict. The App only requests auto-merge where enabled and subject to GitHub's branch requirements. The standalone Claude Code sandbox is also available.
+ApprovaBot approves with a list of bugs you can fix after merge. It requests changes for regressions serious enough to warrant a rollback and explains why each one needs fixing before merge. The [mixed reviewer](docs/stacks.md#verifying-findings-and-handling-follow-ups) checks the full diff on every push and requires fresh change evidence for new blockers. The hosted mixed engine reviews [large comparisons in resumable batches](docs/portable.md#large-changes) and supports [stacked PRs](docs/stacks.md). Each layer receives a separate verdict. The App only requests auto-merge where enabled and subject to GitHub's branch requirements. The standalone Claude Code sandbox is also available.
 
 <!-- screenshots -->
 

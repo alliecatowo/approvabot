@@ -14,6 +14,7 @@ const row = {
   id: 0,
   path: "x.rs",
   impact: "material",
+  risk: "wrong_result", exposure: "normal", confidence: "high",
   quote: "return value;",
   reason: "Checked the implementation.",
   action: "block",
@@ -301,10 +302,10 @@ it("keeps rediscoveries advisory even when another hunk moved or changed", async
   expect(after.fresh.get("x.rs")).toEqual(["let num = 2;"]);
   const check = (fresh) => adjudicate([{ comment }], [row], sources, fresh);
   expect(check(before.fresh).comments[0].severity).toBe("important");
-  expect(check(after.fresh).comments[0].severity).toBe("recommendation");
-  expect(check(after.fresh).history[0].action).toBe("recommend");
+  expect(check(after.fresh).comments[0].severity).toBe("bug");
+  expect(check(after.fresh).history[0].action).toBe("bug");
   expect(decide({ comment }, { quote: "invented" }).comments[0].severity).toBe("recommendation");
-  expect(decide({ comment, unchanged: true }, { dependencyChanged: true }).comments[0].severity).toBe("recommendation");
+  expect(decide({ comment, unchanged: true }, { dependencyChanged: true }).comments[0].severity).toBe("bug");
   expect(adjudicate([{ thread }], [row], sources, after.fresh).decisions[0].withdraw).toBeFalsy();
 });
 
@@ -318,7 +319,7 @@ it("allows a newly broken interaction only with evidence in the changed dependen
     [{ path: "caller.rs", text: "-validate(input);" }], fresh,
   ).comments[0].severity;
   expect(check(true)).toBe("important");
-  expect(check(false)).toBe("recommendation");
+  expect(check(false)).toBe("bug");
 });
 
 it("accepts a full short changed line but not an incidental substring", () => {
@@ -327,4 +328,29 @@ it("accepts a full short changed line but not an incidental substring", () => {
   ).comments[0].severity;
   expect(check("false")).toBe("important");
   expect(check("fal")).toBe("recommendation");
+});
+
+it.each([
+  ["wrong_result", "edge", "bug"],
+  ["core_unusable", "edge", "bug"],
+  ["build_failure", "edge", "bug"],
+  ["limited", "normal", "bug"],
+  ["wrong_result", "normal", "important"],
+  ["core_unusable", "normal", "important"],
+  ["build_failure", "normal", "important"],
+  ["security", "edge", "important"],
+  ["data_loss", "edge", "important"],
+])("classifies %s in %s usage as %s", (risk, exposure, expected) => {
+  const finding = decide({ comment }, { risk, exposure }).comments[0];
+  expect(finding.severity).toBe(expected);
+  expect(finding.body.includes("Why this blocks shipping")).toBe(expected === "important");
+});
+
+it("releases a proven but bounded old bug without claiming a fix", () => {
+  const decision = decide({ thread }, { exposure: "edge" }).decisions[0];
+  expect(decision).toMatchObject({ withdraw: true, resolve: false });
+  expect(decision.message).toContain("after merge");
+  expect(decide({ thread }, { exposure: "edge", quote: "absent" }).decisions[0].withdraw).toBeFalsy();
+  expect(decide({ thread }, { risk: undefined }).decisions[0].withdraw).toBeFalsy();
+  expect(decide({ comment }, { confidence: "uncertain" }).comments[0].severity).toBe("bug");
 });

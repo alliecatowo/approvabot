@@ -13,7 +13,7 @@ export interface Finding {
   path: string;
   side?: "LEFT" | "RIGHT";
   line: number;
-  severity: "important" | "pre-existing" | "nit" | "info" | "recommendation";
+  severity: "important" | "pre-existing" | "nit" | "info" | "recommendation" | "bug";
   title: string;
   body: string;
 }
@@ -31,7 +31,7 @@ export interface ReviewResult {
 }
 
 // The shape we ask Claude Code to return its review in, so we can post inline comments.
-const SEVERITIES = ["important", "pre-existing", "nit"];
+const SEVERITIES = ["important", "pre-existing", "nit", "bug"];
 const SCHEMA = {
   type: "object",
   properties: {
@@ -179,7 +179,7 @@ async function must(sandbox: Sandbox, cmd: string, args: string[]) {
 
 export function restatePrompt(openComments: string[]): string {
   const lines = [
-    "Reserve important for high-confidence regressions caused by this change with a reachable trigger and substantial harm. Give the smallest sufficient fix. Classify optional improvements, test gaps and minor discrepancies as nit.",
+    "Default to approval with bug for real defects that can wait. Reserve important for high-confidence regressions that warrant an immediate rollback: reachable data loss, security breaches, or a broken build, unusable core workflow or materially wrong output in normal use. Give the smallest sufficient fix. Classify optional improvements, test gaps and minor discrepancies as nit.",
     "Restate the review you just gave as structured output. Include each finding as reported, with no new ones. If you reported none, return an empty findings list.",
   ];
   if (openComments.length) {

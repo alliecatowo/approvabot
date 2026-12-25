@@ -272,3 +272,15 @@ it("reviews the current layer but does not queue a merge into an open parent",as
  expect(mutations()).toEqual([]);
  expect(rest.pulls.createReview).toHaveBeenCalledWith(expect.objectContaining({body:expect.stringContaining("#17")}));
 });
+
+it("approves a real bounded bug with a visible follow-up and no required thread", async () => {
+  const { rest, run } = fake();
+  found([{ ...nit, severity: "bug", title: "Unusual input loses formatting" }, nit]);
+  await run();
+  const review = rest.pulls.createReview.mock.calls[0]![0];
+  expect(review).toMatchObject({ event: "APPROVE", comments: [] });
+  expect(review.body.split("<details>")[0]).toContain("Unusual input loses formatting");
+  expect(rest.checks.update).toHaveBeenLastCalledWith(expect.objectContaining({
+    conclusion: "success", output: expect.objectContaining({title:"Approved with 1 nonblocking bug"}),
+  }));
+});

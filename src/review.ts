@@ -122,7 +122,7 @@ export async function runReview(req: ReviewRequest) {
       trunk:stack.trunk,current:pull,
       dependencies:stack.layers.slice(0,stack.index).map(l=>({pull:l.number,title:l.title,head:l.headRefOid}))
     }:undefined;
-    const conversation=createHash("sha256").update(JSON.stringify(["verification-v2",open,stackKey(stack),config,stackContext,pr.title,pr.body])).digest("hex");
+    const conversation=createHash("sha256").update(JSON.stringify(["verification-v3",open,stackKey(stack),config,stackContext,pr.title,pr.body])).digest("hex");
     const refreshed=req.resume && conversation!==req.resume.conversation;
     if(refreshed) log("Restarting the review with current stack and discussion");
     let native=req.resume?.native ?? false;
@@ -305,8 +305,9 @@ export async function runReview(req: ReviewRequest) {
     await resolveFixed(octokit, owner, repo, pull, unchanged, withdrawn, t => resolutions.get(t.id) ?? `ApprovaBot rechecked this at \`${headSha.slice(0, 7)}\` and accepts the reply above, so it withdrew this comment. Reopen it if that was wrong.`, log);
 
     await saveMemory?.();
+    const bugs = findings.filter(f => f.severity === "bug").length;
     const title = event === "APPROVE"
-      ? findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
+      ? bugs ? `Approved with ${bugs} nonblocking bug${bugs === 1 ? "" : "s"}` : findings.length ? `Approved with ${findings.length} minor note${findings.length === 1 ? "" : "s"}` : "Approved: no issues found"
       : `Changes requested: ${blocking} important issue${blocking === 1 ? "" : "s"}`;
     if (event === "APPROVE") await complete("success", title, result.summary || title);
     else await complete(blocked, title, result.summary || title);

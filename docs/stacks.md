@@ -49,9 +49,17 @@ GitHub documents [stack semantics and protection rules](https://docs.github.com/
 
 The hosted mixed-provider reviewer asks a separate model call to challenge proposed findings and reassess earlier threads. Both calls use the configured provider order and may use the same model. Reviewers get the immediate diff and can request bounded read-only source excerpts from the exact head, base, or a named lower layer in context mode. Findings stay on the PR that introduces them. An upstream fix only counts when present in the reviewed revision.
 
-A new blocker needs a realistic trigger, substantial harm and a quote from a newly changed diff hunk or changed metadata. A changed dependency can supply that evidence when the verifier identifies a new interaction. With review history available, moving an old hunk to a different line number does not make it new. Without history, the first review treats the full comparison as new.
+The App approves with visible bug reports when a fix can wait. The independent reviewer evaluates confidence, exposure and impact. Only high-confidence failures that would justify an immediate rollback qualify for a change request.
 
-The App puts optional feedback in the review summary so it creates no required conversations. A newly discovered material concern without matching change evidence appears there as a recommendation. Existing important threads keep blocking until reassessed. A retraction or a downgrade of a blocker requires a quoted excerpt from the supplied evidence. Fixes require changed-line evidence plus independent confirmation. Reviewers should explain incorrect earlier findings in-thread. Checks distinguish fixes from withdrawals, reclassification and follow-ups.
+| Impact | Normal use | Edge case |
+| --- | --- | --- |
+| Data loss, persistent corruption or a security boundary violation | Block | Block |
+| Required build fails, a core flow breaks or users get materially wrong results | Block | Follow up |
+| Limited defect, diagnostic or compatibility gap | Follow up | Follow up |
+
+A new blocker also needs a realistic trigger and a quote from a newly changed diff hunk or changed metadata. A changed dependency can supply that evidence when the verifier identifies a new interaction. With review history available, moving an old hunk to a different line number does not make it new. Without history, the first review treats the full comparison as new.
+
+The App puts optional feedback in the review summary so it creates no required conversations. Bugs appear above optional recommendations. A new concern without matching change evidence stays advisory. Existing important threads keep blocking until reassessed. A retraction or a downgrade of a blocker requires a quoted excerpt from the supplied evidence. Fixes require changed-line evidence plus independent confirmation. Reviewers should explain incorrect earlier findings in-thread. Checks distinguish fixes from withdrawals, reclassification and follow-ups.
 
 Reply directly on a bot thread with `I'll follow up in #123` or `@approvabot defer to #123` to request deferral. ApprovaBot checks repository write access, considers the latest trusted reply and only accepts a deferral for a minor issue. A promise cannot clear a material blocker. Deferral records the decision in the thread and resolves it without claiming a code fix. It does not create a ticket or verify the referenced ticket.
 
